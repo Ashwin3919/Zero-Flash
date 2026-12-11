@@ -1,0 +1,268 @@
+//! The Transcript block: a session directory laid out like Freehand's, so the two can be diffed.
+//!
+//!   prompt.md  config.json  task.md  transcript.json
+//!   log/journal.jsonl  log/harness.log  log/outputs/  log/result.md
+//!   .state/meta.json  .state/transcript.last_good.json  .state/session.lock
+
+use anyhow::{Context, Result};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+pub fn sha(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Python's json.dumps(indent=1, ensure_ascii=False) + "\n", written atomically.
+pub fn write_json(path: &Path, data: &Value) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
+    let mut ser = serde_json::Serializer::with_formatter(&mut raw, fmt);
+    serde::Serialize::serialize(data, &mut ser)?;
+    raw.push(b'\n');
+    let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    std::fs::write(&tmp, &raw)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(raw)
+}
+
+fn local_stamp(fmt: &str) -> String {
+    let t = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    let mut buf = [0u8; 64];
+    let cfmt = std::ffi::CString::new(fmt).unwrap();
+    let n = unsafe { libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), cfmt.as_ptr(), &tm) };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+pub fn new_session_id() -> String {
+    let seed = format!("{}{}{:?}", now(), std::process::id(), std::thread::current().id());
+    format!("{}-{}", local_stamp("%Y%m%d-%H%M%S"), &sha(seed.as_bytes())[..6])
+}
+
+pub enum Loaded {
+    Same,
+    Edited { before: usize, after: usize, tail: usize },
+    Broken(String),
+}
+
+pub struct Session {
+    pub dir: PathBuf,
+    pub log_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub out_dir: PathBuf,
+    pub meta: Map<String, Value>,
+    pub edited_pending: bool,
+    transcript_sha: String,
+    saved_len: usize,
+    _lock: Option<File>,
+}
+
+impl Session {
+    pub fn open(dir: &Path) -> Result<Session> {
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let log_dir = dir.join("log");
+        let state_dir = dir.join(".state");
+        let out_dir = log_dir.join("outputs");
+        for d in [&log_dir, &state_dir, &out_dir] {
+            std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+        }
+        let meta = match json!({
+            "turn": 0, "t0": now(), "status": "running", "finish_summary": null, "model_calls": 0,
+            "input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0,
+            "reasoning_tokens": 0, "cost_usd": 0.0, "last_context_tokens": 0, "model_latency_s": 0.0,
+            "tool_calls": 0, "bash_calls": 0, "restarts": 0, "crashes": 0, "transcript_edits": 0,
+            "transcript_sha": "", "version": format!("flash-{}", env!("CARGO_PKG_VERSION")), "cost_known": true,
+            "session_id": new_session_id(),
+        }) {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        Ok(Session { dir, log_dir, state_dir, out_dir, meta, edited_pending: false, transcript_sha: String::new(), saved_len: 0, _lock: None })
+    }
+
+    /// One process per session: an advisory lock, like Freehand's.
+    pub fn lock(&mut self) -> Result<()> {
+        let f = OpenOptions::new().create(true).append(true).open(self.state_dir.join("session.lock"))?;
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            anyhow::bail!("session {} is already running in another process", self.dir.display());
+        }
+        self._lock = Some(f);
+        Ok(())
+    }
+
+    pub fn transcript_sha(&self) -> String {
+        self.transcript_sha.clone()
+    }
+
+    pub fn transcript_path(&self) -> PathBuf {
+        self.dir.join("transcript.json")
+    }
+
+    // ---- meta ---------------------------------------------------------------------------------------------- //
+    pub fn n(&self, k: &str) -> u64 {
+        self.meta.get(k).and_then(|v| v.as_u64()).unwrap_or(0)
+    }
+    pub fn f(&self, k: &str) -> f64 {
+        self.meta.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    }
+    pub fn add(&mut self, k: &str, by: u64) {
+        let v = self.n(k) + by;
+        self.meta.insert(k.into(), json!(v));
+    }
+    pub fn set(&mut self, k: &str, v: Value) {
+        self.meta.insert(k.into(), v);
+    }
+
+    pub fn save_meta(&mut self) -> Result<()> {
+        let elapsed = ((now() - self.f("t0")) * 10.0).round() / 10.0;
+        self.set("elapsed_s", json!(elapsed));
+        self.set("transcript_edit_pending", json!(self.edited_pending));
+        write_json(&self.state_dir.join("meta.json"), &Value::Object(self.meta.clone()))?;
+        Ok(())
+    }
+
+    /// Resume: returns the saved transcript, or None for a new session.
+    pub fn load_state(&mut self) -> Result<Option<Vec<Value>>> {
+        let Ok(raw) = std::fs::read(self.state_dir.join("meta.json")) else { return Ok(None) };
+        if let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&raw) {
+            for (k, v) in m {
+                self.meta.insert(k, v);
+            }
+        }
+        self.edited_pending = self.meta.get("transcript_edit_pending").and_then(|v| v.as_bool()).unwrap_or(false);
+        let p = self.transcript_path();
+        let items = match std::fs::read(&p) {
+            Ok(raw) => match parse_items(&raw) {
+                Ok(items) => {
+                    self.transcript_sha = sha(&raw);
+                    items
+                }
+                Err(_) => {
+                    let good = std::fs::read(self.state_dir.join("transcript.last_good.json"))?;
+                    self.transcript_sha = String::new();
+                    parse_items(&good)?
+                }
+            },
+            Err(_) => vec![],
+        };
+        self.saved_len = items.len();
+        Ok(Some(items))
+    }
+
+    // ---- transcript ---------------------------------------------------------------------------------------- //
+    pub fn save_transcript(&mut self, items: &[Value], good: bool) -> Result<()> {
+        let raw = write_json(&self.transcript_path(), &json!({"items": items}))?;
+        self.transcript_sha = sha(&raw);
+        self.saved_len = items.len();
+        self.set("transcript_sha", json!(self.transcript_sha));
+        // An edited transcript becomes "last good" only once the API has accepted it.
+        if good && !self.edited_pending {
+            std::fs::copy(self.transcript_path(), self.state_dir.join("transcript.last_good.json"))?;
+        }
+        Ok(())
+    }
+
+    /// Adopt transcript.json if someone (usually the model, through bash) changed it since we wrote it. Items
+    /// appended in memory since then (this turn's output and tool results) are kept after the edited ones.
+    pub fn load_if_edited(&mut self, items: &mut Vec<Value>) -> Loaded {
+        let Ok(raw) = std::fs::read(self.transcript_path()) else { return Loaded::Same };
+        let h = sha(&raw);
+        if h == self.transcript_sha {
+            return Loaded::Same;
+        }
+        self.transcript_sha = h;
+        match parse_items(&raw) {
+            Err(e) => Loaded::Broken(e.to_string()),
+            Ok(edited) => {
+                let before = self.saved_len.min(items.len());
+                let tail: Vec<Value> = items.split_off(before);
+                let after = edited.len();
+                let tail_n = tail.len();
+                *items = edited;
+                items.extend(tail);
+                self.edited_pending = true;
+                self.add("transcript_edits", 1);
+                Loaded::Edited { before, after, tail: tail_n }
+            }
+        }
+    }
+
+    pub fn last_good(&self) -> Option<Vec<Value>> {
+        std::fs::read(self.state_dir.join("transcript.last_good.json")).ok().and_then(|r| parse_items(&r).ok())
+    }
+
+    // ---- logs ---------------------------------------------------------------------------------------------- //
+    pub fn journal(&self, kind: &str, fields: Value) {
+        let mut rec = Map::new();
+        rec.insert("ts".into(), json!((now() * 1000.0).round() / 1000.0));
+        rec.insert("turn".into(), json!(self.n("turn")));
+        rec.insert("kind".into(), json!(kind));
+        if let Value::Object(f) = fields {
+            rec.extend(f);
+        }
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(self.log_dir.join("journal.jsonl")) {
+            let _ = writeln!(f, "{}", Value::Object(rec));
+        }
+    }
+
+    pub fn log(&self, msg: &str) {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(self.log_dir.join("harness.log")) {
+            let _ = writeln!(f, "{} {msg}", local_stamp("%H:%M:%S"));
+        }
+    }
+}
+
+pub fn parse_items(raw: &[u8]) -> Result<Vec<Value>> {
+    let v: Value = serde_json::from_slice(raw)?;
+    let items = match v {
+        Value::Object(mut m) => m.remove("items").unwrap_or(Value::Null),
+        other => other,
+    };
+    match items {
+        Value::Array(a) if a.iter().all(|i| i.is_object()) => Ok(a),
+        _ => anyhow::bail!("expected {{\"items\": [ {{...}}, ... ]}}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_matches_python_layout() {
+        let dir = std::env::temp_dir().join(format!("flash-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = write_json(&dir.join("t.json"), &json!({"items": [{"role": "user", "content": "é"}], "e": []})).unwrap();
+        // python3 -c 'import json;print(json.dumps({"items":[{"role":"user","content":"é"}],"e":[]},indent=1,ensure_ascii=False))'
+        assert_eq!(String::from_utf8(raw).unwrap(), "{\n \"items\": [\n  {\n   \"role\": \"user\",\n   \"content\": \"é\"\n  }\n ],\n \"e\": []\n}\n");
+    }
+
+    #[test]
+    fn adopts_edits_and_keeps_tail() {
+        let dir = std::env::temp_dir().join(format!("flash-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::open(&dir).unwrap();
+        let mut items = vec![json!({"n": 1}), json!({"n": 2}), json!({"n": 3})];
+        s.save_transcript(&items, true).unwrap();
+        assert!(matches!(s.load_if_edited(&mut items), Loaded::Same));
+        items.push(json!({"n": 4})); // appended in memory this turn
+        std::fs::write(s.transcript_path(), r#"{"items": [{"n": 3}]}"#).unwrap();
+        match s.load_if_edited(&mut items) {
+            Loaded::Edited { before: 3, after: 1, tail: 1 } => {}
+            _ => panic!("edit not adopted"),
+        }
+        assert_eq!(items, vec![json!({"n": 3}), json!({"n": 4})]);
+        assert!(s.edited_pending);
+    }
+}

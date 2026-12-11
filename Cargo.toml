@@ -1,0 +1,27 @@
+[package]
+name = "flash"
+version = "0.1.0"
+edition = "2021"
+description = "A Rust port of the Freehand agent core: one loop, one bash tool, a transcript the model edits."
+license = "MIT"
+
+[[bin]]
+name = "flash"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+ctrlc = "3.4"
+libc = "0.2"
+regex = "1.10"
+rustyline = "14.0"
+tiny_http = "0.12"
+serde = "1.0"
+serde_json = { version = "1.0", features = ["preserve_order"] }
+sha2 = "0.10"
+ureq = { version = "2.10", default-features = false, features = ["tls", "proxy-from-env"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

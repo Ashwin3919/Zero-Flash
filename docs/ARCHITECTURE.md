@@ -1,0 +1,415 @@
+# flash architecture
+
+This document describes how flash is built: its processes, modules, data on disk, and the path a message takes
+from the keyboard to the model and back. It is written for someone changing the code.
+
+Contents
+
+1. [Design principles](#1-design-principles)
+2. [System overview](#2-system-overview)
+3. [Module map](#3-module-map)
+4. [The turn loop](#4-the-turn-loop)
+5. [Providers](#5-providers)
+6. [The transcript](#6-the-transcript)
+7. [The bash tool](#7-the-bash-tool)
+8. [Permissions and sandbox](#8-permissions-and-sandbox)
+9. [Context assembly](#9-context-assembly)
+10. [Compaction](#10-compaction)
+11. [Subagents and the chore model](#11-subagents-and-the-chore-model)
+12. [Sessions on disk](#12-sessions-on-disk)
+13. [Front ends](#13-front-ends)
+14. [Errors, retries and cancellation](#14-errors-retries-and-cancellation)
+15. [Configuration](#15-configuration)
+16. [Testing](#16-testing)
+17. [Differences from Freehand](#17-differences-from-freehand)
+
+---
+
+## 1. Design principles
+
+- **The model decides.** One tool (`bash`), a ~200-word prompt (`src/prompt.md`, Freehand's, unchanged), no planner,
+  no tool zoo. Features that need the model's cooperation are offered as plain text in its context (skills, MCP,
+  subagents), and reached through bash.
+- **The model owns its context.** The transcript is a JSON file the model may edit through bash; the next request
+  sends the edited version. Compaction exists only as a fallback.
+- **Freehand parity first.** Prompt, tool description, transcript format, status line, session layout and JSON
+  formatting (`indent=1`) match Freehand, so runs of both can be diffed byte for byte.
+- **Blocks behind seams.** Providers sit behind a trait; front ends consume one event stream; safety checks sit at
+  one point in the tool path. New features attach at these seams without touching the loop.
+- **Blocking I/O, threads where needed.** No async runtime. One request streams on the loop's thread; front ends that
+  must stay responsive (chat, ACP, web) run the loop on a worker thread.
+
+## 2. System overview
+
+```
+             ┌──────────────── front ends ────────────────┐
+  keyboard → │ repl.rs (chat)  │ main.rs (-p)  │ acp.rs  │ web.rs │ ← editor / browser
+             └────────┬───────────────┬────────────┬─────────┘
+                      │ submit()      │            │      events (ui::Event) ↑
+                      ▼               ▼            ▼
+             ┌──────────────────── agent.rs ─────────────────────┐
+             │  turn loop · retries · compaction · accounting    │
+             │  inbox (queued messages) · approver · plan mode   │
+             └───┬───────────────┬───────────────┬───────────────┘
+                 │               │               │
+       provider/ (HTTP+SSE)   tool.rs (bash)   session.rs (files)
+         anthropic.rs          permissions.rs    transcript.json
+         chat.rs               hooks.rs          meta.json, journal
+                               sandbox.rs      trace.rs (outside session)
+                               snapshots.rs (via submit)
+```
+
+Process model:
+
+| Mode | Threads |
+|---|---|
+| `flash -p` | main thread runs the loop; a signal thread handles Ctrl+C |
+| `flash` (chat) | main thread reads keys and answers approvals; a scoped worker thread runs each turn |
+| `flash acp` | main thread reads JSON-RPC from stdin; one thread per running prompt |
+| `flash web` | main thread serves HTTP; one thread per turn; one thread per event-stream client |
+| `flash sub` | a separate process started by the model through bash; reports back through a file |
+
+## 3. Module map
+
+| File | Lines | Responsibility |
+|---|---|---|
+| `main.rs` | 550 | argument parsing, subcommand dispatch, `start_session_with`, `submit`, `add_context`, `flash sub`, Ctrl+C |
+| `agent.rs` | 890 | the loop (`run_turn`), model calls with retries, accounting, compaction driver, permission gate, inbox |
+| `provider/mod.rs` | 250 | `Provider` trait, `Request`/`Reply`/`Usage`, HTTP POST + SSE reader, key lookup, image loading |
+| `provider/anthropic.rs` | 550 | Messages API: wire format, thinking, cache breakpoints, system notes, streaming assembly |
+| `provider/chat.rs` | 490 | Chat Completions: wire format, reasoning passthrough, effort fields per vendor |
+| `tool.rs` | 260 | bash spec, argument checks, process-group execution, timeout, output capture and truncation |
+| `permissions.rs` | 280 | command classification (auto/ask/yolo), segment parsing, remembered prefixes |
+| `sandbox.rs` | 150 | Seatbelt profile / bubblewrap argv for workspace-write and read-only |
+| `hooks.rs` | 110 | user lifecycle hooks (`pre_bash` can block) |
+| `session.rs` | 270 | session directory, meta, journal, transcript save/load, edit detection, lock |
+| `compaction.rs` | 270 | cut-point selection, summary prompt, token estimate, overflow detection |
+| `context.rs` | 210 | first-message context block: environment, instructions, skills, MCP, subagents; context windows |
+| `snapshots.rs` | 175 | private git repo per folder; checkpoint, diff, restore |
+| `trace.rs` | 40 | request/response records under `~/.flash/trace/` |
+| `meter.rs` | 180 | price table, cost, number formatting |
+| `mcp.rs` | 420 | MCP client (stdio, HTTP), `flash mcp` |
+| `commands.rs` | 490 | sessions, trace, stats, models, doctor, check, gc, update, export |
+| `repl.rs` | 1000 | chat: line editor, completion, slash commands, key loop, approvals, `@`/`!`, diffs |
+| `keys.rs` | 100 | non-canonical terminal mode, key decoding, restore |
+| `render.rs` | 220 | streaming Markdown to ANSI |
+| `ui.rs` | 260 | `Event` enum, `Display` (terminal output, theme, sink for other front ends) |
+| `acp.rs` | 270 | Agent Client Protocol server |
+| `web.rs`, `web.html` | 210 + 120 | local HTTP server and page |
+| `config.rs` | 110 | defaults, merge, typed accessors, user settings writer |
+
+Dependencies: `ureq` (blocking HTTP, rustls), `serde_json` (with `preserve_order`), `regex`, `sha2`, `libc`, `ctrlc`,
+`rustyline`, `tiny_http`, `anyhow`.
+
+## 4. The turn loop
+
+`Agent::run_turn` runs until the model replies without a tool call or a stop condition is reached. One iteration
+is one model call ("turn" in the status line).
+
+```
+run_turn
+ └─ loop
+    1. stop checks: max_turns for this run, max_cost_usd
+    2. adopt_edits("before the call")      transcript.json changed on disk? take it, keep in-memory tail
+    3. flush_notes()                        queued [harness] notes → one note message
+    4. drain inbox                          messages the person typed while it worked → user messages
+    5. turn += 1; compact(false)            only past the threshold
+    6. progress reminder                    chat only: after 5 silent replies or 60 s, at most 3
+    7. call(cfg, prompt, items, tools)      stream; retries inside (§14)
+       ├─ error → recovery: overflow → compact(true) and retry once
+       │                    edited transcript rejected → restore last_good, note, retry
+       │                    unpaired tool call → pair_calls, retry
+       │                    reasoning rejected → strip_reasoning, retry
+       │                    else → Outcome{error}
+    8. account()                            tokens, cost at the price of the model actually used
+    9. refusal → Outcome{stopped_refusal}
+   10. digest() → (new items, calls, text); empty reply → retry up to 3
+   11. for each call: validate args → run_bash (§7) → tool_result item
+   12. ingest_subagents()                   costs reported by `flash sub` children
+   13. adopt_edits("mid-turn")              the model edited its transcript during this turn
+   14. status line note; save transcript + meta; event Status
+   15. no calls and not cut off → Outcome{done, text}
+```
+
+Messages enter the session only through `main::submit` (a user message: snapshot, context block on the first
+message, images) or `main::add_context` (`!command` output, no turn). Both save before the turn starts, so an
+interrupted turn never loses the person's message.
+
+`Outcome.status` is one of `done`, `error`, `context_full`, `stopped_max_turns`, `stopped_max_cost`,
+`stopped_refusal`. `Err(())` means the person stopped the turn; the caller runs `interrupted()`, which closes open
+tool calls with an "[interrupted]" result so the transcript stays valid.
+
+## 5. Providers
+
+```rust
+trait Provider {
+    fn user(&self, text) -> Value;                       // a user message in this format
+    fn user_with_images(&self, text, images) -> Value;
+    fn add_note(&self, items, model, text);              // a [harness] note
+    fn tool_result(&self, call_id, output) -> Value;
+    fn open_calls(&self, items) -> Vec<String>;          // calls without results
+    fn pair_calls(&self, items, text) -> usize;          // give them error results
+    fn strip_reasoning(&self, items) -> usize;
+    fn digest(&self, reply, keep_reasoning) -> (Vec<Value>, Vec<Call>, String);
+    fn send(&mut self, req: &mut Request) -> Result<Reply, SendError>;
+}
+```
+
+`Request` carries the config, prompt, items, tool specs, key, cancel flag, a `on_text(thinking, delta)` callback,
+and an out-slot `sent` where the provider places the exact body (for the trace).
+
+**anthropic** (`POST {api_base}/v1/messages`, `stream: true`)
+- Wire transforms, applied to a copy: drop unsigned thinking and empty text (`sendable`); join consecutive
+  tool-result messages (`joined_results`); load local image blocks (`{"type":"image","path":…}`); turn `system`
+  messages into user text unless the model accepts mid-conversation system messages and one is at the end or before
+  an assistant turn.
+- Adaptive thinking with `output_config.effort`; `eager_input_streaming` on the tool.
+- Prompt caching: the top-level automatic breakpoint plus up to three explicit breakpoints where the last three
+  requests ended, so an edit near the end still reuses an earlier cache entry.
+- Notes go in as `system` messages on models that take them (merged into a preceding one), else user text.
+- Stream assembly keeps blocks by index; tool input JSON is accumulated and parsed at `content_block_stop`. A stream
+  without `stop_reason` is treated as interrupted.
+
+**openai-chat** (`POST {api_base}/chat/completions`)
+- The system message is built from the prompt each call; the transcript never stores it.
+- `reasoning_content` is sent back for vendors that need it (DeepSeek, Kimi, GLM, MiniMax, Qwen, OpenRouter),
+  filled empty on tool-call turns where required.
+- Effort is mapped per vendor (`reasoning_effort`, `thinking`, `reasoning.effort`).
+- Retries once without `stream_options` if a server rejects it.
+
+`SendError` separates `Http{status, body, retry_after}`, `Stream{code, body}` (error inside a 200), `Interrupted`
+(stream broke), `Network` (no answer) and `Cancelled`; §14 maps each to a policy.
+
+## 6. The transcript
+
+`transcript.json` is `{"items": [...]}` in the provider's native message format. It is rewritten after every
+model reply and tool round.
+
+Edit detection: `Session` keeps the SHA-256 of the bytes it last wrote and the item count. If the file's hash
+differs at a check point, the file's items replace the first `saved_len` in-memory items; items appended since the
+write (the current turn's output) are kept after them. The model is told with a note
+(`loaded your edited transcript.json (12 -> 5 items)`), and `edited_pending` is set.
+
+Safety net: `.state/transcript.last_good.json` is updated only when the API has accepted the current transcript.
+If a request after an edit fails with a 400 (or a validation error in the stream), the last good copy is restored
+and the model is told why.
+
+Notes the model sees (all prefixed `[harness]`): the status line after each turn, edit confirmations, cut-off
+replies, reverted edits, repaired tool calls, progress reminders, model switches, interrupts.
+
+## 7. The bash tool
+
+Spec: `command` (required), `description` (required, shown to the person), `timeout_s`. Execution path in
+`Agent::run_bash`:
+
+```
+args ─ invalid_arguments() ─► permissions::check() ─► approver (chat / ACP / web) or refuse (-p)
+                                     │ Denied → refused, nothing run
+                                     ▼
+                         hooks::run("pre_bash", blocking) ─► non-zero exit blocks with its stderr
+                                     ▼
+                Sandbox::from_config(plan_mode) ─► argv: [sandbox-exec -p PROFILE | bwrap …] bash -lc CMD
+                                     ▼
+       spawn in its own process group, stdout+stderr → log/outputs/tNNN_cK.txt, stdin /dev/null
+       poll every 20 ms: cancel → killpg(SIGKILL); timeout → killpg, "[killed after Ns timeout]"
+                                     ▼
+       read ≤ 4 MB (head+tail of bigger), truncate_middle(tool_output_max_chars), sandbox hint,
+       "[exit N, T s]"  ─► hooks::run("post_bash") ─► tool_result
+```
+
+The process group matters twice: Ctrl+C in the terminal does not reach the command, and killing the group also
+kills anything it started. `RUNNING_PGID` is a global so the signal handler, Esc in chat, ACP cancel and the web
+stop button can all kill the running command.
+
+Environment for commands: the parent environment plus `FLASH_SESSION` (and `FREEHAND_SESSION`) pointing at the
+session directory, and `FLASH_SANDBOXED=1` when sandboxed (a sandbox cannot be started inside another).
+
+## 8. Permissions and sandbox
+
+**Classification** (`permissions::check`). A command is split into segments at `&&`, `||`, `;`, `|` and newlines,
+outside quotes; leading `VAR=…`, `time`, `nohup` are skipped. Then, in order:
+
+1. `deny_commands` regex matches → `Denied`, in every mode.
+2. mode `yolo` → `Allowed`.
+3. `curl|wget … | sh` anywhere → `Ask`.
+4. a delete inside a script (`os.remove`, `shutil.rmtree`, `fs.rmSync`, `.unlink(` …) anywhere → `Ask`.
+5. per segment: covered by an allowed prefix → skip; matches a risky pattern → `Ask` with the reason;
+   mode `ask` and not plainly read-only → `Ask`.
+
+Allowed prefixes come from `allow_commands`, the project's remembered answers
+(`~/.flash/config.json → projects[repo root].allow`) and this session's answers. A prefix is the program, plus the
+subcommand for multi-command tools (`git push`, `npm publish`).
+
+**Approval.** `Agent.approver` is a boxed `FnMut(cmd, reason) -> Approval` set by the front end for the duration of a
+turn. The chat sends the request over a channel to the key loop; ACP sends `session/request_permission` and waits
+for the client's response; the web page receives a `permission` event and answers through `POST /api/approve`.
+With no approver (`-p`, `flash sub`) the command is refused. Refusal and "no" texts tell the model not to reach the
+same result another way.
+
+**Sandbox.** `Sandbox::from_config` computes the writable set: the session directory and temp folders, plus the
+working directory for `workspace-write`. For `read-only`, the working directory is also explicitly protected
+(it may sit inside a temp folder). macOS: a Seatbelt profile (`(deny file-write*)` + `(allow file-write* (subpath …))`,
+optional `(deny network*)`), run through `sandbox-exec -p`. Linux: `bwrap --ro-bind / /` with `--bind` for each
+writable path, `--ro-bind` over protected ones, optional `--unshare-net`. Without bwrap the command is refused.
+When a sandboxed command fails with a permission-like error, a hint is appended so the model knows why.
+
+## 9. Context assembly
+
+The first user message of a session is prefixed with a `<context>` block (`context::block`), as in Freehand:
+
+```xml
+<context>
+<environment>cwd, os, shell, date, git repository</environment>
+<user_instructions path="~/.flash/AGENTS.md">…</user_instructions>
+<project_instructions path="repo/AGENTS.md">…</project_instructions>   (root → cwd, AGENTS.md or CLAUDE.md)
+<skills>- name: description (path)</skills>
+<mcp_servers>how to call them via `<exe> mcp …`; the names</mcp_servers>
+<subagents>how to call `<exe> sub "…"`</subagents>
+</context>
+```
+
+Sections appear only when there is something to say. Commands in the block use the absolute path of the running
+binary, so a different `flash` on PATH is never reached by mistake.
+
+The system prompt is `prompt.md` with `{transcript_path}` and `{image_part}` filled in, plus the interactive
+paragraph in chat, plus the progress-updates section when enabled.
+
+## 10. Compaction
+
+Port of Freehand's `compaction.py` (itself adapted from pi-mono, MIT).
+
+- **When.** Before each call, `context_tokens()` estimates the context: the last request's real input tokens plus
+  ~chars/4 for items added since (valid while the counted prefix is unchanged, checked by fingerprint). The
+  threshold is `min(threshold_tokens, window − reserve_tokens)` when enabled; when disabled, only
+  `window − reserve_tokens`. An overflow error from the API forces one compaction and a retry.
+- **Where to cut** (`prepare`). Walk back from the end until `keep_recent_tokens` are covered. The cut must be at a
+  user message that starts a turn, or at an assistant message that is not a continuation, and never between a tool
+  call and its result. If the cut falls inside a turn, that turn's beginning is summarized separately ("split").
+- **Summary.** The older items are serialized as plain lines (`[User]: …`, `[Assistant tool call]: …`,
+  `[Tool result]: …` capped at 2000 chars) and sent with a fixed system prompt and a checkpoint format (Goal,
+  Constraints, Progress, Decisions, Next Steps, Critical Context), with no tools, using the chore model if set.
+- **Replace.** `[summary message] + kept items`, only if it is smaller and the transcript did not change meanwhile.
+  The full old history is archived to `log/outputs/compaction-*.json`.
+
+## 11. Subagents and the chore model
+
+`flash sub "QUESTION"` is an ordinary headless session with differences:
+
+- Its config starts from the parent session's (`$FLASH_SESSION/config.json`): provider, model, service, chore and
+  subagent models, limits. `subagent_model` or `chore_model` replaces the model when set.
+- Read-only unless `--write`: a read-only sandbox, or, where none can be made (Linux without bwrap, or already inside
+  a sandbox), `permissions: ask`, which refuses everything not plainly read-only.
+- `FLASH_SUB_DEPTH` is incremented for its commands; at `subagent_max_depth` the command refuses.
+- Its message is prefixed with instructions to answer completely and concisely; it prints only the answer and a
+  one-line summary.
+- On finish it appends `{session, task, status, model, turns, tokens, cost}` to the parent's
+  `.state/subagents.jsonl`. The parent reads new lines after each tool round (`ingest_subagents`) and adds them to its
+  meta and cost, so the status line, `/usage` and `max_cost_usd` include them.
+- Its session is marked `subagent: true` and hidden from `flash sessions`, `-c` and `/resume`.
+
+`chore_model` is used for compaction summaries, for `/commit` (for that turn only), and as the subagent default.
+Each call is priced with the config it was made with.
+
+## 12. Sessions on disk
+
+```
+~/.flash/sessions/<YYYYMMDD-HHMMSS-xxxxxx>/
+  prompt.md                    the template, once
+  config.json                  merged settings (wins on resume)
+  task.md                      the first message
+  transcript.json              the model's editable context
+  snapshots.json               checkpoints of this session: [{commit, label, ts}]
+  log/journal.jsonl            one line per event: user, model_call, tool_call, tool_result, approved,
+                               tool_blocked, transcript_edit, compaction, subagent, retry, finish …
+  log/harness.log              human-readable status lines
+  log/outputs/tNNN_cK.txt      full output of each command; compaction archives
+  log/result.md                -p: final status and answer
+  .state/meta.json             counters: turn, tokens, cost, subagents, status, title, parent …
+  .state/transcript.last_good.json
+  .state/subagents.jsonl       children's reports
+  .state/session.lock          flock: one process per session
+
+~/.flash/trace/<session-id>/NNNN.request.json  NNNN.response.json
+~/.flash/snapshots/<hash of folder>/            bare git repo, work tree = the folder, borrows the project's objects
+```
+
+JSON is written as Python's `json.dumps(indent=1, ensure_ascii=False)` would, via a temp file and rename.
+
+Snapshots: before each message, `git add -A` into a private index (`.gitignore` honoured, files over 1 MB and
+`node_modules/`, `target/` … left out), `write-tree`, `commit-tree`, and a ref to keep it. `/diff` compares that
+commit with a fresh tree of the folder; `/undo` checks out modified and deleted paths and removes added ones.
+The project's own repository, index and branches are never written.
+
+## 13. Front ends
+
+All front ends share `start_session_with` and `submit`, and receive `ui::Event`s:
+`Text`, `Thinking`, `Turn`, `ToolStart`, `ToolEnd`, `Status`, `Retry`, `Edit`, `Info`.
+`Display` prints them on a terminal and forwards them to an optional sink.
+
+**Chat** (`repl.rs`). Input with rustyline: history, emacs or vi keys, a helper for completion (`/commands`, their
+arguments, session ids, `@paths`, files) and grey hints. A message goes through `@mention` expansion and image
+detection, then `submit`. The turn runs in `std::thread::scope` on a worker; the main thread switches the terminal
+to non-canonical mode and polls keys every 50 ms: Esc sets the cancel flag and kills the command's group; typed text
+plus Enter goes to `agent.inbox` (or, for `/` and `!` lines, runs after the turn); approval requests arrive on a
+channel and are answered with one key. Messages still queued when the turn ends start the next turn. After the turn,
+changed files are listed with a short diff. Replies stream through `render::Markdown`, which emits whole lines.
+
+**Headless** (`-p`). Same path without a key loop or approver; activity on stderr, the answer on stdout (`-q`:
+only the answer).
+
+**ACP** (`acp.rs`). Newline-delimited JSON-RPC 2.0 on stdio: `initialize`, `session/new`, `session/load` (replays
+the conversation), `session/prompt` (runs on a thread; answers with `stopReason`), `session/cancel`. Events become
+`session/update` notifications (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`).
+Permission requests go out as `session/request_permission`; responses are routed by id to the waiting thread.
+
+**Web** (`web.rs`). `tiny_http` on 127.0.0.1; every request needs the random token from the printed URL.
+`GET /` page, `GET /api/state`, `GET /api/events` (server-sent events, written and flushed per event),
+`POST /api/send|stop|new|approve`. Events are also kept in a history so a reloaded page can redraw.
+
+## 14. Errors, retries and cancellation
+
+| Failure | Policy |
+|---|---|
+| HTTP 408, 409, 5xx | retry with backoff 0.5 s × 2ⁿ (or `Retry-After`), up to `max_retries` |
+| HTTP 429 | retry from 2 s × 2ⁿ, except quota/billing messages, which stop at once |
+| non-retryable codes (auth, invalid request, context length, model not found …) | stop |
+| error event inside a 200 stream | retry for overloaded/server/rate-limit codes, else stop |
+| stream broke or ended early | retry like 5xx |
+| no connection | retry 5 s, 10 s, 20 s, 40 s, 60 s …, up to `max_retries + 4` |
+| context overflow | compact once and retry, else `context_full` |
+
+Every attempt is written to the trace with its outcome. Cancellation is one `AtomicBool` shared by the loop, the SSE
+reader (checked between lines), retry sleeps (checked every 50 ms) and the bash poll loop. A second Ctrl+C restores
+the terminal and exits immediately.
+
+## 15. Configuration
+
+Precedence, lowest to highest: built-in defaults (`config::defaults`) → `~/.flash/config.json` (minus user-only keys:
+`hooks`, `mcp_servers`, `projects`, `theme`, `vim`, `show_thinking`) → the session's `config.json` → command-line
+flags. The merged result is written back to the session's `config.json`, so a resumed session keeps its settings.
+User-only keys are read directly from `~/.flash/config.json` where they are used. The full key list is in the README.
+
+## 16. Testing
+
+`cargo test` runs 17 unit tests covering: JSON layout parity with Python, transcript edit adoption, middle
+truncation, argument validation, price and name handling, Anthropic note/pairing/wire transforms, chat pairing,
+compaction cut points and overflow detection, snapshot checkpoint/diff/restore, the macOS sandbox (writes outside the
+workspace blocked, read-only enforced), permission classification, Markdown rendering, image detection and
+completion.
+
+End-to-end checks were run against a live gateway: chat driven through a pseudo-terminal (approvals, Esc, queued
+messages, `@`, `!`, diffs, every slash command), `-p` runs, ACP and web clients, compaction with a small threshold,
+subagents in parallel, and a 10-question benchmark against Freehand on the same model.
+
+## 17. Differences from Freehand
+
+| Area | Freehand | flash |
+|---|---|---|
+| Language, footprint | Python, ~58 MB, 72 ms start | Rust, ~10 MB, 5 ms start |
+| Providers | Responses, Anthropic (SDK), Chat, Copilot | Anthropic, Chat (raw HTTP) |
+| Sign-in | ChatGPT, Copilot, Google, saved keys | environment variables |
+| Safety | none (container advised) | permission modes, sandbox |
+| Subagents | none | `flash sub`, cost roll-up |
+| Chores | main model | `chore_model` |
+| Chat | full-screen TUI | inline: Markdown, completion, Esc, queued messages, approvals, diffs |
+| Same | prompt, bash tool, transcript editing, status line, compaction, context block, session layout, snapshots/undo, hooks, MCP via bash, skills, ACP, web, trace |
