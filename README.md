@@ -64,10 +64,19 @@ flash --resume 20261211-2317  # continue a session by id (a prefix works)
 
 ### In a chat
 
+The chat opens with the ⚡ flash banner; the conversation scrolls above a live area at the bottom: what is running (the
+model, the current command, every subagent with its turn and current step), the input box, and a footer with the
+permission mode, context use and compaction point, tokens, cost and model. `flash --classic` (or `"ui": "classic"`)
+gives the plain line-by-line chat instead.
+
+
 | Key / input | What it does |
 |---|---|
 | `Enter` | send the message |
-| `\` at end of line | continue the message on the next line |
+| `Shift+Enter`, `Alt+Enter`, `Ctrl+J`, or `\` at the end | new line in the message |
+| `↑`/`↓` in the `/` or `@` menu, `Tab` | choose, complete |
+| `Ctrl+C` | stop a turn; clear the input; twice on an empty input: quit |
+| `Ctrl+L` | clear the screen |
 | `Tab` | complete `/commands`, their arguments, `@paths` and file names |
 | `↑` / `↓` | message history (kept across sessions) |
 | `Esc` | stop the running turn |

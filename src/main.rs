@@ -19,6 +19,7 @@ mod sandbox;
 mod session;
 mod snapshots;
 mod tool;
+mod tui;
 mod trace;
 mod ui;
 mod web;
@@ -82,6 +83,7 @@ OPTIONS:
         --max-cost <USD>      stop once the session cost passes USD
     -f, --task-file <FILE>    read the task from a file
         --session-dir <DIR>   create the session here (default ~/.flash/sessions/<id>)
+        --classic             the plain line-by-line chat instead of the interface
     -h, --help                show this help
     -V, --version             show the version
 
@@ -178,6 +180,7 @@ fn parse_args(argv: Vec<String>) -> Result<(Args, Option<String>, Vec<String>)> 
             }
             "--no-network" => { a.overrides.insert("sandbox_network".into(), json!(false)); }
             "--chore-model" => { a.overrides.insert("chore_model".into(), json!(val(&arg)?)); }
+            "--classic" => { a.overrides.insert("ui".into(), json!("classic")); }
             "-C" | "--workdir" => {
                 let d = PathBuf::from(val(&arg)?);
                 let d = std::fs::canonicalize(&d).with_context(|| format!("workdir {}", d.display()))?;
@@ -404,12 +407,41 @@ fn cmd_sub(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     agent.s.set("parent", json!(parent));
     agent.s.set("subagent", json!(true));
     agent.s.set("title", json!(format!("[sub] {}", task.lines().next().unwrap_or("").chars().take(60).collect::<String>())));
+    // while it works, the parent's interface shows it: <parent>/.state/running/<id>.json, refreshed every second
+    let running = parent.as_ref().map(|p| Path::new(p).join(".state/running").join(format!("{}.json", dir.file_name().unwrap().to_string_lossy())));
+    let beat = Arc::new(AtomicBool::new(true));
+    if let Some(file) = running.clone() {
+        let _ = std::fs::create_dir_all(file.parent().unwrap());
+        let (b, own, task1) = (beat.clone(), dir.clone(), task.clone());
+        let started = session::now();
+        std::thread::spawn(move || {
+            while b.load(Ordering::SeqCst) {
+                let m = commands::meta(&own);
+                let journal = std::fs::read_to_string(own.join("log/journal.jsonl")).unwrap_or_default();
+                let last = journal.lines().rev()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .find(|r| r["kind"] == "tool_call")
+                    .and_then(|r| serde_json::from_str::<Value>(r["args"].as_str().unwrap_or("{}")).ok())
+                    .and_then(|a| a["description"].as_str().map(String::from))
+                    .unwrap_or_default();
+                let rec = json!({"task": task1.lines().next().unwrap_or(""), "started": started, "pid": std::process::id(),
+                                 "turn": m["turn"], "last": last});
+                let _ = std::fs::write(&file, rec.to_string());
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+            }
+            let _ = std::fs::remove_file(&file);
+        });
+    }
     submit(&mut agent, &format!("{SUB_PREFACE}{}\n\n{task}", if write { "" } else { " You have read-only access: do not try to change files." }), &[])?;
     let (status, answer) = match agent.run_turn() {
         Ok(o) => (o.status, o.summary),
         Err(()) => ("interrupted", String::new()),
     };
     agent.finish(status, &answer)?;
+    beat.store(false, Ordering::SeqCst);
+    if let Some(f) = &running {
+        let _ = std::fs::remove_file(f);
+    }
     let m = &agent.s;
     println!("{}", answer.trim_end());
     println!("[subagent {}: {} · {} turns · in {} out {} · {}]", dir.file_name().unwrap().to_string_lossy(), status, m.n("turn"),

@@ -309,6 +309,23 @@ impl Agent {
         )
     }
 
+    /// What the interface's footer shows.
+    pub fn tui_stats(&self) -> crate::tui::Stats {
+        let window = self.window();
+        crate::tui::Stats {
+            model: self.cfg.model(),
+            context: if self.s.n("last_context_tokens") > 0 { self.s.n("last_context_tokens") } else { self.context_tokens() },
+            window,
+            compact_at: compaction::threshold(window, &compaction::settings(&self.cfg)),
+            input: self.s.n("input_tokens"),
+            output: self.s.n("output_tokens"),
+            cost: self.cost_known().then(|| self.s.f("cost_usd")),
+            permissions: crate::permissions::mode(&self.cfg),
+            sandbox: self.cfg.str("sandbox").unwrap_or_else(|| "off".into()),
+            subagents: self.s.n("subagents"),
+        }
+    }
+
     pub fn is_subagent(&self) -> bool {
         self.s.meta.get("parent").map(|p| !p.is_null()).unwrap_or(false)
     }
@@ -632,7 +649,7 @@ impl Agent {
                 let m = self.provider.user(&text);
                 self.items.push(m);
                 self.s.journal("user", json!({"text": text, "queued": true}));
-                self.ui.info(&format!("↳ delivered: {}", text.chars().take(80).collect::<String>()));
+                self.ui.delivered(&text);
             }
             self.s.add("turn", 1);
             if !overflow_compacted {
@@ -766,6 +783,9 @@ impl Agent {
             let line = self.status_line();
             self.s.log(&format!("{} | {} tool calls | {} items", &line[10..], calls.len(), self.items.len()));
             self.ui.status(&line[10..]);
+            if crate::tui::active() {
+                crate::tui::set_stats(self.tui_stats());
+            }
             if calls.is_empty() && reply.incomplete.is_none() {
                 return Ok(Outcome { status: "done", summary: text });
             }

@@ -126,6 +126,11 @@ impl Display {
         if !self.on() {
             return;
         }
+        if crate::tui::active() {
+            self.end_thinking();
+            crate::tui::line(line);
+            return;
+        }
         self.end_thinking();
         if !self.at_line_start {
             println!();
@@ -139,7 +144,11 @@ impl Display {
         if self.in_thinking {
             self.in_thinking = false;
             if self.on() {
-                eprintln!();
+                if crate::tui::active() {
+                    crate::tui::print_above("\n");
+                } else {
+                    eprintln!();
+                }
             }
         }
     }
@@ -153,6 +162,13 @@ impl Display {
             return;
         }
         self.end_thinking();
+        if crate::tui::active() {
+            let out = self.md.feed(t, self.theme);
+            if !out.is_empty() {
+                crate::tui::print_above(&out);
+            }
+            return;
+        }
         if self.markdown {
             let out = self.md.feed(t, self.theme);
             if !out.is_empty() {
@@ -175,6 +191,14 @@ impl Display {
         if !self.on() || !self.show_thinking {
             return;
         }
+        if crate::tui::active() {
+            if !self.in_thinking {
+                self.in_thinking = true;
+                crate::tui::print_above(&self.dim("thinking: "));
+            }
+            crate::tui::print_above(&self.dim(t));
+            return;
+        }
         if !self.in_thinking {
             self.in_thinking = true;
             eprint!("{}", self.dim("thinking: "));
@@ -184,6 +208,13 @@ impl Display {
 
     pub fn end_text(&mut self) {
         self.end_thinking();
+        if crate::tui::active() {
+            let rest = self.md.flush(self.theme);
+            if !rest.is_empty() {
+                crate::tui::print_above(&format!("{rest}\n"));
+            }
+            return;
+        }
         if self.markdown && self.terminal {
             let rest = self.md.flush(self.theme);
             if !rest.is_empty() {
@@ -200,14 +231,23 @@ impl Display {
 
     pub fn turn(&mut self, turn: u64) {
         self.emit(Event::Turn(turn));
+        if crate::tui::active() {
+            crate::tui::set_turn(turn);
+            return;
+        }
         let s = self.dim(&format!("· turn {turn}"));
         self.err(&s);
     }
 
     pub fn tool_start(&mut self, description: &str, command: &str) {
         self.emit(Event::ToolStart { description: description.into(), command: command.into() });
+        if crate::tui::active() {
+            let label = if description.is_empty() { command.lines().next().unwrap_or("bash").to_string() } else { description.to_string() };
+            crate::tui::set_tool(Some(label));
+        }
         let first_line = command.lines().next().unwrap_or("");
-        let first: String = first_line.chars().take(160).collect();
+        let limit = if crate::tui::active() { crate::tui::screen_cols().saturating_sub(8) } else { 160 };
+        let first: String = first_line.chars().take(limit).collect();
         let more = if command.lines().count() > 1 || first.len() < first_line.len() { " …" } else { "" };
         let head = if description.is_empty() { "bash".to_string() } else { description.to_string() };
         let line = format!("{} {head}\n{}", self.accent("●"), self.dim(&format!("  $ {first}{more}")));
@@ -216,6 +256,9 @@ impl Display {
 
     pub fn tool_end(&mut self, rc: i32, dur: f64, killed: bool, output: &str) {
         self.emit(Event::ToolEnd { exit: rc, duration: dur, killed, output: output.into() });
+        if crate::tui::active() {
+            crate::tui::set_tool(None);
+        }
         let s = if killed { format!("  └ killed after timeout ({dur:.1}s)") } else { format!("  └ exit {rc}, {dur:.1}s") };
         let s = if rc != 0 || killed { self.warn(&s) } else { self.dim(&s) };
         self.err(&s);
@@ -223,6 +266,9 @@ impl Display {
 
     pub fn status(&mut self, line: &str) {
         self.emit(Event::Status(line.into()));
+        if crate::tui::active() {
+            return; // the footer shows it
+        }
         let s = self.dim(line);
         self.err(&s);
     }
@@ -244,6 +290,14 @@ impl Display {
         self.emit(Event::Info(msg.into()));
         let s = self.dim(msg);
         self.err(&s);
+    }
+
+    /// A queued message reached the model.
+    pub fn delivered(&mut self, text: &str) {
+        if crate::tui::active() {
+            crate::tui::delivered();
+        }
+        self.info(&format!("↳ delivered: {}", text.chars().take(80).collect::<String>()));
     }
 
     /// Always shown on a terminal, even with --quiet.

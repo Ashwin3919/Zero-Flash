@@ -90,7 +90,8 @@ Process model:
 | `meter.rs` | 180 | price table, cost, number formatting |
 | `mcp.rs` | 420 | MCP client (stdio, HTTP), `flash mcp` |
 | `commands.rs` | 490 | sessions, trace, stats, models, doctor, check, gc, update, export |
-| `repl.rs` | 1000 | chat: line editor, completion, slash commands, key loop, approvals, `@`/`!`, diffs |
+| `repl.rs` | 1250 | chat: slash commands, turn handling for both interfaces, approvals, `@`/`!`, diffs |
+| `tui.rs` | 800 | the interface: live area, input editor, menus, footer, banner |
 | `keys.rs` | 100 | non-canonical terminal mode, key decoding, restore |
 | `render.rs` | 220 | streaming Markdown to ANSI |
 | `ui.rs` | 260 | `Event` enum, `Display` (terminal output, theme, sink for other front ends) |
@@ -346,7 +347,17 @@ All front ends share `start_session_with` and `submit`, and receive `ui::Event`s
 `Text`, `Thinking`, `Turn`, `ToolStart`, `ToolEnd`, `Status`, `Retry`, `Edit`, `Info`.
 `Display` prints them on a terminal and forwards them to an optional sink.
 
-**Chat** (`repl.rs`). Input with rustyline: history, emacs or vi keys, a helper for completion (`/commands`, their
+**Interface** (`tui.rs`, the default chat). The terminal stays in normal scrolling mode; a live area of a few lines is
+kept under the conversation. `print_above` lifts it (move up, clear to the end), prints complete lines, and draws it
+again, so output lands in the terminal's own scrollback. The area holds queued messages, one row per running
+subagent (read from `<session>/.state/running/*.json`, which each `flash sub` refreshes every second with its turn and
+current step), the running command, the "Working" line, approval or confirmation boxes, the `/` and `@` menu, the
+input box, and the footer (permission mode, sandbox, context %, compaction point, tokens, cost, model). Input is
+crossterm in raw mode with bracketed paste and the keyboard-enhancement protocol where the terminal has it (for
+Shift+Enter). A 90–120 ms tick animates spinners and picks up subagents. The `Display` routes every terminal write
+through `print_above` while the interface is on.
+
+**Classic chat** (`repl.rs`, `--classic`). Input with rustyline: history, emacs or vi keys, a helper for completion (`/commands`, their
 arguments, session ids, `@paths`, files) and grey hints. A message goes through `@mention` expansion and image
 detection, then `submit`. The turn runs in `std::thread::scope` on a worker; the main thread switches the terminal
 to non-canonical mode and polls keys every 50 ms: Esc sets the cancel flag and kills the command's group; typed text

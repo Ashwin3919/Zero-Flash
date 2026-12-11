@@ -177,7 +177,13 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
     let mut agent = start_session(&dir, resuming, &overrides, true, false, cancel.clone())?.agent;
     let vim = user_pref("vim").and_then(|v| v.as_bool()).unwrap_or(false);
     apply_prefs(&mut agent);
+    let classic = overrides.get("ui").and_then(|v| v.as_str()) == Some("classic")
+        || user_pref("ui").and_then(|v| v.as_str().map(|s| s == "classic")).unwrap_or(false)
+        || std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
     let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![] };
+    if !classic {
+        return r.run_tui(resuming, first);
+    }
     r.banner(resuming);
     let mut pending = first;
     loop {
@@ -205,14 +211,14 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
                 Ok(false) => break,
                 Err(e) => {
                     let s = r.agent.ui.warn(&format!("{e:#}"));
-                    eprintln!("{s}");
+                    crate::out!("{s}");
                     continue;
                 }
             }
         }
         if let Some(cmd) = text.strip_prefix('!') {
             if let Err(e) = r.bang(cmd.trim()) {
-                eprintln!("{}", r.agent.ui.warn(&format!("{e:#}")));
+                crate::out!("{}", r.agent.ui.warn(&format!("{e:#}")));
             }
             continue;
         }
@@ -223,7 +229,7 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
     if r.agent.s.n("turn") > 0 {
         let cost = crate::cost_text(&r.agent);
         let s = r.agent.ui.dim(&format!("{} turns · {cost} · continue with: flash -c", r.agent.s.n("turn")));
-        eprintln!("{s}");
+        crate::out!("{s}");
     }
     Ok(0)
 }
@@ -242,13 +248,13 @@ fn idle(agent: &mut Agent) {
 
 impl Repl {
     fn say(&self, s: &str) {
-        eprintln!("{}", self.agent.ui.dim(s));
+        crate::out!("{}", self.agent.ui.dim(s));
     }
 
     fn banner(&self, resuming: bool) {
         let a = &self.agent;
         let head = format!("{} {} · {} · {}", a.ui.accent("flash"), env!("CARGO_PKG_VERSION"), a.cfg.model(), a.cfg.workdir().display());
-        eprintln!("{head}");
+        crate::out!("{head}");
         self.say(&if resuming {
             format!("continuing “{}” ({} items) · /help for commands", commands::title(&a.s.dir), a.items.len())
         } else {
@@ -281,6 +287,9 @@ impl Repl {
     }
 
     fn confirm(&mut self, q: &str) -> bool {
+        if crate::tui::active() {
+            return crate::tui::choose(vec![format!("\x1b[1m{q}\x1b[0m"), "[y] yes   [n] no".into()], &['y', 'n']) == 'y';
+        }
         matches!(self.rl.readline(&format!("{q} [y/N] ")).map(|a| a.trim().to_lowercase()).as_deref(), Ok("y" | "yes"))
     }
 
@@ -341,16 +350,16 @@ impl Repl {
                                 if pg > 0 {
                                     unsafe { libc::killpg(pg, libc::SIGKILL) };
                                 }
-                                eprintln!("\x1b[2m⏹ stopping…\x1b[0m");
+                                crate::out!("\x1b[2m⏹ stopping…\x1b[0m");
                             }
                         }
                         Some(Key::Enter) if !typed.trim().is_empty() => {
                             let msg = std::mem::take(&mut typed).trim().to_string();
                             if msg.starts_with('/') || msg.starts_with('!') {
-                                eprintln!("\x1b[2m↳ {msg} runs when this turn ends (Esc stops it now)\x1b[0m");
+                                crate::out!("\x1b[2m↳ {msg} runs when this turn ends (Esc stops it now)\x1b[0m");
                                 later.push(msg);
                             } else {
-                                eprintln!("\x1b[2m↳ queued for the next step: {msg}\x1b[0m");
+                                crate::out!("\x1b[2m↳ queued for the next step: {msg}\x1b[0m");
                                 inbox.lock().unwrap().push(msg);
                             }
                         }
@@ -375,7 +384,7 @@ impl Repl {
                     reply = out.summary.clone();
                     if out.status != "done" {
                         let s = self.agent.ui.warn(&format!("{}: {}", out.status, out.summary));
-                        eprintln!("{s}");
+                        crate::out!("{s}");
                     }
                 }
                 Err(()) => {
@@ -400,6 +409,186 @@ impl Repl {
         Ok(reply)
     }
 
+    /// The chat with the live area: the input box, what runs, and the footer.
+    fn run_tui(mut self, resuming: bool, first: Option<String>) -> Result<i32> {
+        let running = self.agent.s.state_dir.join("running");
+        let _ = std::fs::remove_dir_all(&running);
+        let _ = std::fs::create_dir_all(&running);
+        let a = &self.agent;
+        let home = std::env::var("HOME").unwrap_or_default();
+        let folder = a.cfg.workdir().display().to_string().replacen(&home, "~", 1);
+        let model = format!("{} · effort {}", a.cfg.model(), a.cfg.str("reasoning_effort").unwrap_or_default());
+        let session = if resuming {
+            format!("continuing “{}” · {} items", commands::title(&a.s.dir), a.items.len())
+        } else {
+            format!("new · {}", a.s.dir.file_name().unwrap().to_string_lossy())
+        };
+        print!("{}", crate::tui::banner(&model, &folder, &session,
+            "/ commands · @ files · ! shell · tab completes · esc stops · ⇧⏎ new line"));
+        crate::tui::start(Some(running.clone()))?;
+        crate::tui::set_stats(self.agent.tui_stats());
+        let history = load_history();
+        let sessions: Vec<String> = commands::all_sessions().iter().take(50).filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        let wd = self.agent.cfg.workdir();
+        let mut ed = crate::tui::Editor::new(history, Box::new(move |before: &str| popup_for(before, &wd, &sessions)));
+        let mut pending = first;
+        let code = loop {
+            if pending.is_none() && !self.later.is_empty() {
+                pending = Some(self.later.remove(0));
+            }
+            let text = match pending.take() {
+                Some(t) => t,
+                None => {
+                    let mut got = None;
+                    loop {
+                        match crate::tui::next_event(std::time::Duration::from_millis(120)) {
+                            Some(ev) => match ed.handle(ev, false) {
+                                crate::tui::Input::Submit(t) => { got = Some(t); break; }
+                                crate::tui::Input::Quit => break,
+                                _ => {}
+                            },
+                            None => crate::tui::tick(),
+                        }
+                    }
+                    match got { Some(t) => t, None => break 0 }
+                }
+            };
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                continue;
+            }
+            crate::tui::print_above(&crate::tui::echo_user(&text));
+            if text.starts_with('/') && !text.starts_with("//") {
+                match self.command(&text) {
+                    Ok(true) => {}
+                    Ok(false) => break 0,
+                    Err(e) => crate::out!("{}", self.agent.ui.warn(&format!("{e:#}"))),
+                }
+            } else if let Some(cmd) = text.strip_prefix('!') {
+                if let Err(e) = self.bang(cmd.trim()) {
+                    crate::out!("{}", self.agent.ui.warn(&format!("{e:#}")));
+                }
+            } else if let Err(e) = self.turn_tui(&mut ed, &text) {
+                crate::out!("{}", self.agent.ui.warn(&format!("{e:#}")));
+            }
+            crate::tui::set_stats(self.agent.tui_stats());
+        };
+        save_history(&ed.history);
+        idle(&mut self.agent);
+        crate::tui::stop();
+        if self.agent.s.n("turn") > 0 {
+            eprintln!("{}", self.agent.ui.dim(&format!("{} turns · {} · continue with: flash -c", self.agent.s.n("turn"), crate::cost_text(&self.agent))));
+        }
+        Ok(code)
+    }
+
+    /// One message, with the turn on a worker thread while this one keeps the input box live.
+    fn turn_tui(&mut self, ed: &mut crate::tui::Editor, text: &str) -> Result<String> {
+        let wd = self.agent.cfg.workdir();
+        let (full, mentioned) = expand_mentions(text, &wd);
+        if !mentioned.is_empty() {
+            self.say(&format!("including {}", mentioned.join(", ")));
+        }
+        let max = self.agent.cfg.u64("image_max_bytes").unwrap_or(4_000_000);
+        let mut loaded = vec![];
+        for p in find_images(text, &wd) {
+            match crate::provider::load_image(&p.display().to_string(), &wd, max) {
+                Ok(i) => {
+                    self.say(&format!("attaching {}", p.display()));
+                    loaded.push(i);
+                }
+                Err(e) => self.say(&format!("not attached: {e}")),
+            }
+        }
+        submit(&mut self.agent, &full, &loaded)?;
+        let mut reply = String::new();
+        loop {
+            self.cancel.store(false, Ordering::SeqCst);
+            let (tx, rx) = std::sync::mpsc::channel::<(String, String, std::sync::mpsc::Sender<Approval>)>();
+            self.agent.approver = Some(Box::new(move |cmd: &str, why: &str| {
+                let (rtx, rrx) = std::sync::mpsc::channel();
+                if tx.send((cmd.to_string(), why.to_string(), rtx)).is_err() {
+                    return Approval::Deny;
+                }
+                rrx.recv().unwrap_or(Approval::Deny)
+            }));
+            let inbox = self.agent.inbox.clone();
+            let cancel = self.cancel.clone();
+            let workdir = wd.clone();
+            let later = &mut self.later;
+            let agent = &mut self.agent;
+            crate::tui::set_working(true);
+            let result = std::thread::scope(|scope| {
+                let worker = scope.spawn(move || agent.run_turn());
+                while !worker.is_finished() {
+                    if let Ok((cmd, why, answer)) = rx.try_recv() {
+                        let cfg = crate::config::Config(crate::config::defaults());
+                        let prefix = crate::permissions::asked_prefix(&cfg, &cmd, &workdir);
+                        let shown: String = cmd.chars().take(400).collect();
+                        let key = crate::tui::choose(vec![
+                            format!("\x1b[1m? allow this command?\x1b[0m  {why}"),
+                            format!("\x1b[2m$ {}\x1b[0m", shown.lines().next().unwrap_or("")),
+                            format!("[y] yes   [a] always allow `{prefix}` in this project   [n] no"),
+                        ], &['y', 'a', 'n']);
+                        let a = match key { 'y' => Approval::Allow, 'a' => Approval::AllowAlways, _ => Approval::Deny };
+                        crate::out!("  \x1b[2m{} `{}`\x1b[0m", match key { 'y' => "allowed", 'a' => "always allowed", _ => "refused" }, prefix);
+                        answer.send(a).ok();
+                        continue;
+                    }
+                    match crate::tui::next_event(std::time::Duration::from_millis(90)) {
+                        Some(ev) => match ed.handle(ev, true) {
+                            crate::tui::Input::Submit(msg) => {
+                                if msg.starts_with('/') || msg.starts_with('!') {
+                                    crate::tui::hint(&format!("{} runs when this turn ends", short_line(&msg)));
+                                    later.push(msg);
+                                } else {
+                                    crate::tui::queued(&msg);
+                                    inbox.lock().unwrap().push(msg);
+                                }
+                            }
+                            crate::tui::Input::Interrupt => {
+                                if !cancel.swap(true, Ordering::SeqCst) {
+                                    let pg = crate::tool::RUNNING_PGID.load(Ordering::SeqCst);
+                                    if pg > 0 {
+                                        unsafe { libc::killpg(pg, libc::SIGKILL) };
+                                    }
+                                    crate::tui::hint("stopping…");
+                                }
+                            }
+                            _ => {}
+                        },
+                        None => crate::tui::tick(),
+                    }
+                }
+                worker.join().unwrap_or(Err(()))
+            });
+            crate::tui::set_working(false);
+            self.agent.approver = None;
+            match result {
+                Ok(out) => {
+                    reply = out.summary.clone();
+                    if out.status != "done" {
+                        crate::out!("{}", self.agent.ui.warn(&format!("{}: {}", out.status, out.summary)));
+                    }
+                }
+                Err(()) => {
+                    self.agent.interrupted()?;
+                    self.say("turn stopped");
+                }
+            }
+            let left: Vec<String> = std::mem::take(&mut *self.agent.inbox.lock().unwrap());
+            if left.is_empty() || self.cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            crate::tui::print_above(&crate::tui::echo_user(&left.join("\n\n")));
+            submit(&mut self.agent, &left.join("\n\n"), &[])?;
+        }
+        self.cancel.store(false, Ordering::SeqCst);
+        idle(&mut self.agent);
+        self.show_turn_diff();
+        Ok(reply)
+    }
+
     /// The files this message changed, as a short coloured diff (config "show_diffs": false turns it off).
     fn show_turn_diff(&self) {
         if !self.agent.cfg.bool("show_diffs", true) {
@@ -413,11 +602,11 @@ impl Repl {
             return;
         }
         let list: Vec<String> = changes.iter().map(|c| format!("{} {}", c.status, c.path)).collect();
-        eprintln!("{}", self.agent.ui.accent(&format!("changed: {}", list.join(", "))));
+        crate::out!("{}", self.agent.ui.accent(&format!("changed: {}", list.join(", "))));
         let diff = snaps.diff_since(&commit, None).unwrap_or_default();
         let lines: Vec<&str> = diff.lines().filter(|l| !l.starts_with("diff --git") && !l.starts_with("index ")).collect();
         for l in lines.iter().take(40) {
-            eprintln!("{}", self.paint_diff(l));
+            crate::out!("{}", self.paint_diff(l));
         }
         if lines.len() > 40 {
             self.say(&format!("… {} more lines (/diff shows all, /undo puts the files back)", lines.len() - 40));
@@ -438,9 +627,9 @@ impl Repl {
     fn bang(&mut self, cmd: &str) -> Result<()> {
         let out = std::process::Command::new("bash").arg("-lc").arg(cmd).current_dir(self.agent.cfg.workdir()).output()?;
         let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-        print!("{text}");
+        crate::tui::print_above(&text);
         if !text.ends_with('\n') && !text.is_empty() {
-            println!();
+            crate::tui::print_above("\n");
         }
         let code = out.status.code().unwrap_or(-1);
         self.say(&format!("exit {code} · added to the model's context"));
@@ -474,9 +663,9 @@ impl Repl {
             "/quit" => return Ok(false),
             "/help" => {
                 for (group, cmds) in HELP {
-                    eprintln!("{}", self.agent.ui.accent(group));
+                    crate::out!("{}", self.agent.ui.accent(group));
                     for (c, about) in *cmds {
-                        eprintln!("  {c:<10} {}", self.agent.ui.dim(about));
+                        crate::out!("  {c:<10} {}", self.agent.ui.dim(about));
                     }
                 }
                 self.say("While it works: Esc stops the turn; type and press Enter to queue a message for its next step.\n\
@@ -489,7 +678,7 @@ Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\
                 let key = crate::provider::key_env(&a.cfg, crate::provider::get(a.provider_name())?.as_ref());
                 let key_state = key.map(|k| format!("{k} {}", if std::env::var(&k).map(|v| !v.is_empty()).unwrap_or(false) { "set" } else { "NOT set" })).unwrap_or_else(|| "none".into());
                 let m = &a.s;
-                eprintln!("{}", a.ui.dim(&format!(
+                crate::out!("{}", a.ui.dim(&format!(
                     "session   {} ({})\nmodel     {} via {} · effort {}\nkey       {key_state}\ncontext   {} tokens{}\ntokens    in {} (cached {}) · out {} (reasoning {})\ncalls     {} model · {} tool\ncost      {}\nelapsed   {:.1} min",
                     commands::title(&a.s.dir), a.s.dir.file_name().unwrap().to_string_lossy(), a.cfg.model(), a.provider_name(),
                     a.cfg.str("reasoning_effort").unwrap_or_default(), crate::meter::commas(a.context_tokens()),
@@ -538,7 +727,7 @@ Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\
                     let ids = commands::list_models(&self.agent.cfg)?;
                     for id in ids.iter().take(300) {
                         let mark = if *id == self.agent.cfg.model() { "  ← now" } else { "" };
-                        eprintln!("  {id}{}", self.agent.ui.dim(mark));
+                        crate::out!("  {id}{}", self.agent.ui.dim(mark));
                     }
                     self.say(&format!("{} models · /model NAME switches (a part of a name works if it matches one)", ids.len()));
                 } else {
@@ -590,7 +779,10 @@ Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\
                 let t = Theme::parse(if arg.is_empty() { "dark" } else { arg }).ok_or_else(|| anyhow::anyhow!("theme is dark, light or mono"))?;
                 self.agent.ui.theme = t;
                 crate::config::save_setting("theme", json!(t.name()))?;
-                eprintln!("theme: {} · {} · {}", self.agent.ui.accent("accent"), self.agent.ui.dim("dim"), self.agent.ui.warn("warning"));
+                crate::out!("theme: {} · {} · {}", self.agent.ui.accent("accent"), self.agent.ui.dim("dim"), self.agent.ui.warn("warning"));
+            }
+            "/vim" if crate::tui::active() => {
+                self.say("vim keys are in the classic chat: start it with `flash --classic`");
             }
             "/vim" => {
                 self.vim = !self.vim;
@@ -620,7 +812,7 @@ Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\
                         } else {
                             self.agent.ui.dim(l)
                         };
-                        eprintln!("{s}");
+                        crate::out!("{s}");
                     }
                 }
             }
@@ -640,10 +832,10 @@ Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\
                         self.say(&format!("no file changes since before “{label}”; looking one message further back"));
                         continue;
                     }
-                    eprintln!("Restore the files to how they were before “{label}”:");
+                    crate::out!("Restore the files to how they were before “{label}”:");
                     for c in changes.iter().take(30) {
                         let what = match c.status { 'A' => "remove (added)", 'D' => "restore (deleted)", _ => "restore" };
-                        eprintln!("  {}{}", self.agent.ui.dim(&format!("{what:<18}")), c.path);
+                        crate::out!("  {}{}", self.agent.ui.dim(&format!("{what:<18}")), c.path);
                     }
                     if changes.len() > 30 {
                         self.say(&format!("  … {} more", changes.len() - 30));
@@ -678,7 +870,7 @@ Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\
                 if copy_to_clipboard(&text) {
                     self.say(&format!("copied {} characters", text.chars().count()));
                 } else {
-                    println!("{text}");
+                    crate::out!("{text}");
                     self.say("no clipboard tool found (pbcopy, wl-copy, xclip); printed instead");
                 }
             }
@@ -697,9 +889,14 @@ Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\
                 self.say(&format!("forked {from} → {} (the original is unchanged)", d.file_name().unwrap().to_string_lossy()));
             }
             "/context" => {
+                let paused = crate::tui::active().then(crate::tui::suspend);
                 let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".into());
                 self.agent.save()?;
-                let st = std::process::Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(self.agent.s.transcript_path()).status()?;
+                let st = std::process::Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(self.agent.s.transcript_path()).status();
+                if let Some(dir) = paused {
+                    crate::tui::resume(dir);
+                }
+                let st = st?;
                 if st.success() {
                     let before = self.agent.items.len();
                     self.agent.adopt_edits("between turns");
@@ -801,13 +998,31 @@ always allowed in this project: {}\nthis session: {}\n(\"permissions\" in ~/.fla
                 let sb = crate::sandbox::Sandbox::from_config(&self.agent.cfg, &self.agent.cfg.workdir(), &self.agent.s.dir, false);
                 self.say(&format!("sandbox: {} (\"sandbox\" in ~/.flash/config.json sets the default)", sb.describe()));
             }
+            "/mcp" if crate::tui::active() => {
+                let servers = crate::mcp::servers();
+                if servers.is_empty() {
+                    self.say("no MCP servers; add one with `flash mcp add NAME -- COMMAND [ARGS...]`");
+                }
+                for (name, spec) in servers {
+                    crate::out!("{}", self.agent.ui.accent(&name));
+                    match crate::mcp::Client::open(&spec).and_then(|mut c| c.tools()) {
+                        Ok(tools) => {
+                            for t in tools {
+                                let d = t["description"].as_str().unwrap_or("").lines().next().unwrap_or("").to_string();
+                                crate::out!("  {}  {}", t["name"].as_str().unwrap_or(""), self.agent.ui.dim(&d));
+                            }
+                        }
+                        Err(e) => crate::out!("  {}", self.agent.ui.warn(&e.to_string())),
+                    }
+                }
+            }
             "/mcp" => {
                 let names = crate::mcp::server_names();
                 if names.is_empty() {
                     self.say("no MCP servers; add one with `flash mcp add NAME -- COMMAND [ARGS...]`");
                 }
                 for n in names {
-                    eprintln!("{}", self.agent.ui.accent(&n));
+                    crate::out!("{}", self.agent.ui.accent(&n));
                     let _ = crate::mcp::cmd(&["tools".into(), n.clone()]);
                 }
             }
@@ -817,7 +1032,7 @@ always allowed in this project: {}\nthis session: {}\n(\"permissions\" in ~/.fla
                     self.say("no skills: a skill is a folder with a SKILL.md in ~/.flash/skills or the repository's .agents/skills");
                 }
                 for s in skills {
-                    eprintln!("  {} {}", self.agent.ui.accent(&s.name), self.agent.ui.dim(&format!("{} ({})", s.description, s.path.display())));
+                    crate::out!("  {} {}", self.agent.ui.accent(&s.name), self.agent.ui.dim(&format!("{} ({})", s.description, s.path.display())));
                 }
             }
             other => anyhow::bail!("unknown command {other}; /help lists them"),
@@ -826,25 +1041,71 @@ always allowed in this project: {}\nthis session: {}\n(\"permissions\" in ~/.fla
     }
 }
 
+fn short_line(s: &str) -> String {
+    let l = s.lines().next().unwrap_or("");
+    if l.chars().count() > 40 { l.chars().take(39).collect::<String>() + "…" } else { l.to_string() }
+}
+
+fn load_history() -> Vec<String> {
+    std::fs::read_to_string(crate::config::flash_home().join("history"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.starts_with("#V"))
+        .map(|l| l.replace("\\n", "\n"))
+        .collect()
+}
+
+fn save_history(h: &[String]) {
+    let start = h.len().saturating_sub(1000);
+    let body: String = h[start..].iter().map(|e| e.replace('\n', "\\n") + "\n").collect();
+    let _ = std::fs::write(crate::config::flash_home().join("history"), format!("#V2\n{body}"));
+}
+
+/// The menu under the input: /commands, their arguments, @paths.
+fn popup_for(before: &str, workdir: &Path, sessions: &[String]) -> Vec<(String, String)> {
+    let word_start = before.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
+    let word = &before[word_start..];
+    if let Some(w) = word.strip_prefix('@') {
+        return complete_at(w, workdir).into_iter().take(8).map(|c| (c, String::new())).collect();
+    }
+    if !before.starts_with('/') {
+        return vec![];
+    }
+    match before.split_once(' ') {
+        None => command_names().into_iter().filter(|c| c.starts_with(before)).map(|c| {
+            let about = HELP.iter().flat_map(|(_, cs)| cs.iter()).find(|(n, _)| *n == c).map(|(_, a)| *a).unwrap_or("");
+            (c.to_string(), about.to_string())
+        }).collect(),
+        Some((cmd, arg)) if !arg.contains(' ') => {
+            let mut opts: Vec<String> = args_for(cmd).iter().map(|s| s.to_string()).collect();
+            if cmd == "/resume" {
+                opts.extend(sessions.iter().cloned());
+            }
+            opts.into_iter().filter(|o| o.starts_with(arg) && o != arg).map(|o| (o, String::new())).collect()
+        }
+        _ => vec![],
+    }
+}
+
 /// Ask at the keyboard about a command (the terminal is already in key mode while a turn runs).
 fn ask_approval(cmd: &str, why: &str, workdir: &Path) -> Approval {
     let cfg = crate::config::Config(crate::config::defaults());
     let prefix = crate::permissions::asked_prefix(&cfg, cmd, workdir);
     let shown: String = cmd.chars().take(300).collect();
-    eprintln!("\x1b[33m? allow this command?\x1b[0m {why}\n\x1b[2m  $ {shown}\x1b[0m");
+    crate::out!("\x1b[33m? allow this command?\x1b[0m {why}\n\x1b[2m  $ {shown}\x1b[0m");
     eprint!("  [y] yes   [a] always allow `{prefix}` in this project   [n] no : ");
     loop {
         match crate::keys::next(std::time::Duration::from_millis(200)) {
             Some(Key::Char('y' | 'Y')) | Some(Key::Enter) => {
-                eprintln!("yes");
+                crate::out!("yes");
                 return Approval::Allow;
             }
             Some(Key::Char('a' | 'A')) => {
-                eprintln!("always");
+                crate::out!("always");
                 return Approval::AllowAlways;
             }
             Some(Key::Char('n' | 'N')) | Some(Key::Esc) => {
-                eprintln!("no");
+                crate::out!("no");
                 return Approval::Deny;
             }
             None if unsafe { libc::isatty(0) } != 1 => return Approval::Deny,
