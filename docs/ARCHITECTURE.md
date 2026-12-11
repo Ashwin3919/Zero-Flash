@@ -73,8 +73,8 @@ Process model:
 
 | File | Lines | Responsibility |
 |---|---|---|
-| `main.rs` | 550 | argument parsing, subcommand dispatch, `start_session_with`, `submit`, `add_context`, `flash sub`, Ctrl+C |
-| `agent.rs` | 890 | the loop (`run_turn`), model calls with retries, accounting, compaction driver, permission gate, inbox |
+| `main.rs` | 580 | argument parsing, subcommand dispatch, `start_session_with`, `submit`, `add_context`, `flash sub`, Ctrl+C |
+| `agent.rs` | 980 | the loop (`run_turn`), model calls with retries, accounting, compaction driver, permission gate, inbox |
 | `provider/mod.rs` | 250 | `Provider` trait, `Request`/`Reply`/`Usage`, HTTP POST + SSE reader, key lookup, image loading |
 | `provider/anthropic.rs` | 550 | Messages API: wire format, thinking, cache breakpoints, system notes, streaming assembly |
 | `provider/chat.rs` | 490 | Chat Completions: wire format, reasoning passthrough, effort fields per vendor |
@@ -90,11 +90,11 @@ Process model:
 | `meter.rs` | 180 | price table, cost, number formatting |
 | `mcp.rs` | 420 | MCP client (stdio, HTTP), `flash mcp` |
 | `commands.rs` | 490 | sessions, trace, stats, models, doctor, check, gc, update, export |
-| `repl.rs` | 1250 | chat: slash commands, turn handling for both interfaces, approvals, `@`/`!`, diffs |
-| `tui.rs` | 800 | the interface: live area, input editor, menus, footer, banner |
+| `repl.rs` | 1870 | chat: ~45 slash commands, turn handling for both interfaces, approvals, `@`/`!`, diffs, rewind, subagent view |
+| `tui.rs` | 940 | the interface: live area, input editor, menus, subagent rows, footer, banner |
 | `keys.rs` | 100 | non-canonical terminal mode, key decoding, restore |
 | `render.rs` | 220 | streaming Markdown to ANSI |
-| `ui.rs` | 260 | `Event` enum, `Display` (terminal output, theme, sink for other front ends) |
+| `ui.rs` | 320 | `Event` enum, `Display` (terminal output, theme, sink for other front ends) |
 | `acp.rs` | 270 | Agent Client Protocol server |
 | `web.rs`, `web.html` | 210 + 120 | local HTTP server and page |
 | `config.rs` | 110 | defaults, merge, typed accessors, user settings writer |
@@ -372,6 +372,15 @@ plus Enter goes to `agent.inbox` (or, for `/` and `!` lines, runs after the turn
 channel and are answered with one key. Messages still queued when the turn ends start the next turn. After the turn,
 changed files are listed with a short diff. Replies stream through `render::Markdown`, which emits whole lines.
 
+**Chat features on top of the loop.** `/btw` and `/recap` are one extra request over a copy of the transcript with
+a note, nothing saved (`Agent::side_question`). `/rewind` truncates the transcript before a chosen user message and,
+optionally, restores the files from that message's snapshot; the message returns to the input box. `/compact FOCUS`
+forces a compaction with the focus appended to the summary prompt. `/goal` repeats turns until the reply ends with
+`GOAL MET` (at most 7). `/subtask` starts `flash sub` as a background process and adds its answer to the context when
+it finishes. `/review`, `/security-review` and `/plan` run one turn in plan mode (read-only sandbox). `/context`
+estimates tokens per kind of content. `/memory`, `/add-dir`, `/cd` and `/config` change files or settings and queue a
+note so the model learns of the change with the next message.
+
 **Headless** (`-p`). Same path without a key loop or approver; activity on stderr, the answer on stdout (`-q`:
 only the answer).
 
@@ -409,11 +418,11 @@ User-only keys are read directly from `~/.flash/config.json` where they are used
 
 ## 16. Testing
 
-`cargo test` runs 17 unit tests covering: JSON layout parity with Python, transcript edit adoption, middle
+`cargo test` runs 18 unit tests covering: JSON layout parity with Python, transcript edit adoption, middle
 truncation, argument validation, price and name handling, Anthropic note/pairing/wire transforms, chat pairing,
 compaction cut points and overflow detection, snapshot checkpoint/diff/restore, the macOS sandbox (writes outside the
 workspace blocked, read-only enforced), permission classification, Markdown rendering, image detection and
-completion.
+completion, and the interface's input wrapping and width handling.
 
 End-to-end checks were run against a live gateway: chat driven through a pseudo-terminal (approvals, Esc, queued
 messages, `@`, `!`, diffs, every slash command), `-p` runs, ACP and web clients, compaction with a small threshold,
@@ -429,5 +438,5 @@ subagents in parallel, and a 10-question benchmark against Freehand on the same 
 | Safety | none (container advised) | permission modes, sandbox |
 | Subagents | none | `flash sub`, cost roll-up |
 | Chores | main model | `chore_model` |
-| Chat | full-screen TUI | inline: Markdown, completion, Esc, queued messages, approvals, diffs |
+| Chat | full-screen TUI | live area under scrolling output: activity and subagent rows, input box, footer; ~45 slash commands; open a running subagent |
 | Same | prompt, bash tool, transcript editing, status line, compaction, context block, session layout, snapshots/undo, hooks, MCP via bash, skills, ACP, web, trace |

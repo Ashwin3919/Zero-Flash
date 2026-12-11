@@ -6,7 +6,7 @@ transcript file it can edit to manage its own context. Everything else is decide
 flash is a port of [Freehand](../FreeHand) (MIT), extended with permissions, a sandbox, subagents and a richer chat.
 One static binary, ~10 MB of memory per agent, 5 ms startup.
 
-How it works inside: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+How it works inside: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). How it compares: [docs/COMPARISON.md](docs/COMPARISON.md).
 
 ---
 
