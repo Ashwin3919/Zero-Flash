@@ -44,6 +44,10 @@ fn args_for(cmd: &str) -> &'static [&'static str] {
         "/diff" => &["all"],
         "/copy" => &["code", "2", "3"],
         "/permissions" => &["auto", "ask", "yolo"],
+        "/context" => &["edit"],
+        "/memory" => &["project", "user"],
+        "/goal" => &["clear"],
+        "/subtask" => &["--write"],
         "/sandbox" => &["off", "workspace-write", "read-only"],
         _ => &[],
     }
@@ -111,15 +115,30 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ("/undo", "put the files back as they were before your last message"),
         ("/copy", "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)"),
         ("/fork", "copy this conversation into a new session and go on there (also /branch)"),
-        ("/context", "open the model's editable transcript in $EDITOR"),
+        ("/btw", "a side question: answered from the conversation, not added to it"),
+        ("/rewind", "go back to before one of your messages: the conversation, the files, or both (also /checkpoint)"),
+        ("/compact", "summarize older messages now (/compact FOCUS steers the summary)"),
+        ("/context", "what fills the context, by kind (/context edit: open the transcript in $EDITOR)"),
+        ("/recap", "a one-line summary of this session"),
+        ("/focus", "hide tool details: your messages and the answers only (again: show them)"),
         ("/thinking", "show the model's reasoning as it streams, or leave it out"),
         ("/export", "save this session as a web page (or Markdown: /export notes.md)"),
         ("/plan", "plan first: the model looks around read-only and proposes steps; you approve before it acts"),
+        ("/goal", "a standing goal: it keeps working until the goal is met (/goal clear)"),
+    ]),
+    ("Agents", &[
+        ("/subtask", "a helper agent works on TASK in the background; its answer comes back here (--write to let it edit)"),
+        ("/tasks", "helper agents of this session: running and finished (also /bashes)"),
     ]),
     ("Project", &[
         ("/init", "write or improve AGENTS.md: how to build, test and work in this repository"),
         ("/commit", "commit the changes with a message the model writes (/commit HINT to steer it)"),
         ("/pr", "push the branch and open a pull request with gh (asks before pushing)"),
+        ("/review", "review the current changes for bugs (read-only; /review PATH|BRANCH)"),
+        ("/security-review", "review the current changes for security problems (read-only)"),
+        ("/memory", "edit AGENTS.md: this project's (default) or yours (/memory user)"),
+        ("/add-dir", "another folder the model may work in (and write to, with a sandbox)"),
+        ("/cd", "move this session to another folder, keeping the conversation"),
     ]),
     ("Session", &[
         ("/new", "start a new session in this directory (also /clear)"),
@@ -127,6 +146,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ("/rename", "give this session a title"),
         ("/status", "model, key, context and cost of this session"),
         ("/session", "where this session is saved"),
+        ("/config", "this session's settings (/config KEY=VALUE changes one; also /settings)"),
         ("/quit", "leave (Ctrl+D also works; also /exit)"),
     ]),
     ("Model", &[
@@ -139,6 +159,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ("/permissions", "which commands ask first: auto | ask | yolo; and what is always allowed here"),
         ("/sandbox", "run bash in a sandbox: off | workspace-write | read-only [network on|off]"),
         ("/mcp", "your MCP servers and their tools"),
+        ("/hooks", "your hooks"),
+        ("/doctor", "check the setup: config, key, tools, folders"),
         ("/skills", "the skills a new session here is told about"),
         ("/theme", "dark, light or mono colours"),
         ("/vim", "vim keys in the input, or back to the usual ones"),
@@ -154,6 +176,8 @@ pub struct Repl {
     vim: bool,
     /// Commands typed while a turn ran: they run when it ends.
     later: Vec<String>,
+    /// Finished /subtask runs waiting to be shown: (task, answer).
+    subtasks: Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 fn editor(vim: bool) -> Result<Rl> {
@@ -180,7 +204,7 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
     let classic = overrides.get("ui").and_then(|v| v.as_str()) == Some("classic")
         || user_pref("ui").and_then(|v| v.as_str().map(|s| s == "classic")).unwrap_or(false)
         || std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
-    let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![] };
+    let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![], subtasks: Arc::new(std::sync::Mutex::new(vec![])) };
     if !classic {
         return r.run_tui(resuming, first);
     }
@@ -190,6 +214,7 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
         if pending.is_none() && !r.later.is_empty() {
             pending = Some(r.later.remove(0));
         }
+        let _ = r.collect_subtasks();
         let line = match pending.take() {
             Some(t) => {
                 println!("› {t}");
@@ -409,6 +434,237 @@ impl Repl {
         Ok(reply)
     }
 
+    /// A side question, streamed like a reply.
+    fn side(&mut self, q: &str) -> Result<String, String> {
+        self.cancel.store(false, Ordering::SeqCst);
+        if crate::tui::active() {
+            crate::tui::set_working(true);
+        }
+        let r = self.agent.side_question(q);
+        if crate::tui::active() {
+            crate::tui::set_working(false);
+            crate::tui::set_stats(self.agent.tui_stats());
+        }
+        r
+    }
+
+    /// What fills the context: estimated tokens per kind, as a bar and a list.
+    fn context_view(&self) {
+        use crate::compaction::estimate;
+        let a = &self.agent;
+        let mut kinds: Vec<(&str, u64, (u8, u8, u8))> = vec![
+            ("system prompt", estimate(&json!(a.prompt)), (120, 120, 220)),
+            ("tool definition", estimate(&crate::tool::spec("user")), (100, 150, 200)),
+        ];
+        let (mut user, mut text, mut calls, mut results, mut thinking, mut notes, mut images) = (0, 0, 0, 0, 0, 0, 0);
+        for m in &a.items {
+            let role = m["role"].as_str().unwrap_or("");
+            if let Some(s) = m["content"].as_str() {
+                let n = estimate(&json!(s));
+                match role {
+                    "tool" => results += n,
+                    "assistant" => text += n,
+                    _ if s.starts_with("[harness]") => notes += n,
+                    "system" => notes += n,
+                    _ => user += n,
+                }
+            }
+            for b in m["content"].as_array().into_iter().flatten() {
+                let n = estimate(b);
+                match b["type"].as_str().unwrap_or("") {
+                    "tool_use" => calls += n,
+                    "tool_result" => results += n,
+                    "thinking" | "redacted_thinking" => thinking += n,
+                    "image" | "image_url" => images += n,
+                    "text" if b["text"].as_str().unwrap_or("").starts_with("[harness]") => notes += n,
+                    "text" if role == "assistant" => text += n,
+                    _ => user += n,
+                }
+            }
+            if let Some(tc) = m.get("tool_calls") {
+                calls += estimate(tc);
+            }
+            for k in ["reasoning_content", "reasoning"] {
+                if let Some(r) = m.get(k) {
+                    thinking += estimate(r);
+                }
+            }
+        }
+        kinds.extend([("your messages", user, (88, 166, 255)), ("model replies", text, (150, 110, 255)), ("tool calls", calls, (240, 190, 90)),
+                      ("tool results", results, (240, 130, 90)), ("reasoning", thinking, (120, 120, 140)), ("harness notes", notes, (90, 180, 140)),
+                      ("images", images, (220, 110, 180))]);
+        let total: u64 = kinds.iter().map(|k| k.1).sum::<u64>().max(1);
+        let window = a.window();
+        let cells = 48usize;
+        let scale = window.unwrap_or(total).max(total) as f64;
+        let mut bar = String::new();
+        let mut used = 0;
+        for (_, n, (r, g, b)) in &kinds {
+            let c = (((*n as f64 / scale) * cells as f64).round() as usize).max(usize::from(*n > 0));
+            bar += &format!("\x1b[38;2;{r};{g};{b}m{}", "█".repeat(c));
+            used += c;
+        }
+        bar += &format!("\x1b[38;2;60;70;85m{}\x1b[0m", "░".repeat(cells.saturating_sub(used)));
+        let head = match window {
+            Some(w) => format!("context ≈ {} of {} tokens ({:.0}%)", crate::meter::commas(total), crate::meter::commas(w), total as f64 / w as f64 * 100.0),
+            None => format!("context ≈ {} tokens", crate::meter::commas(total)),
+        };
+        crate::out!("  {head}");
+        crate::out!("  {bar}");
+        for (name, n, (r, g, b)) in &kinds {
+            if *n > 0 {
+                crate::out!("  \x1b[38;2;{r};{g};{b}m■\x1b[0m {name:<16} {:>8}  {:>4.1}%", crate::meter::commas(*n), *n as f64 / total as f64 * 100.0);
+            }
+        }
+        let at = crate::compaction::threshold(window, &crate::compaction::settings(&a.cfg));
+        self.say(&format!("last request: {} tokens · {} · /compact frees space · the model can also edit its transcript",
+            crate::meter::commas(a.s.n("last_context_tokens")),
+            at.map(|t| format!("compaction starts at {}", crate::meter::commas(t))).unwrap_or_else(|| "no compaction point (window unknown)".into())));
+    }
+
+    /// /rewind: list your messages, or go back to before one of them.
+    fn rewind(&mut self, arg: &str) -> Result<()> {
+        let turns = self.agent.user_turns();
+        if turns.is_empty() {
+            self.say("nothing to rewind yet");
+            return Ok(());
+        }
+        let Ok(n) = arg.parse::<usize>() else {
+            for (k, (_, t)) in turns.iter().rev().enumerate().take(12) {
+                crate::out!("  {}  {}", self.agent.ui.accent(&format!("{:>2}", k + 1)), t.lines().next().unwrap_or("").chars().take(90).collect::<String>());
+            }
+            self.say("/rewind N goes back to before message N (1 = your last)");
+            return Ok(());
+        };
+        if n == 0 || n > turns.len() {
+            anyhow::bail!("pick 1..{}", turns.len());
+        }
+        let (index, text) = turns[turns.len() - n].clone();
+        let first = text.lines().next().unwrap_or("").chars().take(70).collect::<String>();
+        let key = if crate::tui::active() {
+            crate::tui::choose(vec![format!("\x1b[1mRewind to before “{first}”?\x1b[0m"),
+                "[c] the conversation   [f] the files   [b] both   [n] cancel".into()], &['c', 'f', 'b', 'n'])
+        } else {
+            let a = self.rl.readline("rewind [c]onversation, [f]iles, [b]oth, [n]o? ").unwrap_or_default();
+            a.trim().chars().next().unwrap_or('n')
+        };
+        if key == 'n' {
+            self.say("kept");
+            return Ok(());
+        }
+        if key == 'f' || key == 'b' {
+            let snaps = crate::snapshots::Snapshots::open(&self.agent.cfg.workdir(), &self.agent.s.dir)?;
+            let entries = snaps.entries();
+            let label: String = text.chars().take(80).collect();
+            let found = entries.iter().rposition(|e| e["label"].as_str().map(|l| label.starts_with(l) || l.starts_with(&label[..label.len().min(40)])).unwrap_or(false));
+            match found {
+                Some(i) => {
+                    let commit = entries[i]["commit"].as_str().unwrap_or("").to_string();
+                    let changes = snaps.changes_since(&commit)?;
+                    let k = snaps.restore(&commit, &changes)?;
+                    let kept: Vec<Value> = entries[..i].to_vec();
+                    crate::session::write_json(&self.agent.s.dir.join("snapshots.json"), &Value::Array(kept))?;
+                    self.say(&format!("files: {k} restored to how they were before that message"));
+                }
+                None => self.say("files: no snapshot found for that message (snapshots start with flash 0.1 sessions); files unchanged"),
+            }
+        }
+        if key == 'c' || key == 'b' {
+            self.agent.rewind_to(index, &text)?;
+            self.say(&format!("conversation: back to before “{first}” · the message is in the input box to edit"));
+            if crate::tui::active() {
+                crate::tui::set_input(&text);
+                crate::tui::set_stats(self.agent.tui_stats());
+            }
+        }
+        Ok(())
+    }
+
+    /// /goal: turns until the reply says the goal is met (at most 6 more), or the person stops it.
+    fn goal_turns(&mut self, goal: &str) -> Result<()> {
+        let mut msg = format!("Standing goal: {goal}\n\nWork toward it until it is met, and verify it. When it is met and verified, \
+end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKED and why.");
+        for _ in 0..7 {
+            let reply = if crate::tui::active() {
+                let mut ed = crate::tui::Editor::new(vec![], Box::new(|_| vec![]));
+                self.turn_tui(&mut ed, &msg)?
+            } else {
+                self.turn(&msg)?
+            };
+            if reply.contains("GOAL MET") || reply.contains("GOAL BLOCKED") || self.cancel.load(Ordering::SeqCst) || reply.is_empty() {
+                if reply.contains("GOAL MET") {
+                    self.agent.s.meta.remove("goal");
+                    let _ = self.agent.s.save_meta();
+                    self.say("goal met ✓");
+                }
+                return Ok(());
+            }
+            msg = format!("[harness] The standing goal is not met yet: {goal}. Continue; end with GOAL MET once it is met and verified.");
+        }
+        self.say("goal: stopped after 7 turns without GOAL MET; /goal again to continue");
+        Ok(())
+    }
+
+    /// /subtask: a helper agent in the background; its answer is added to the context when it finishes.
+    fn start_subtask(&mut self, task: &str, write: bool) -> Result<()> {
+        let exe = std::env::current_exe()?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("sub");
+        if write {
+            cmd.arg("--write");
+        }
+        cmd.arg(task).current_dir(self.agent.cfg.workdir()).env("FLASH_SESSION", &self.agent.s.dir)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        let child = cmd.spawn()?;
+        let done = self.subtasks.clone();
+        let t = task.to_string();
+        std::thread::spawn(move || {
+            let out = child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_else(|e| e.to_string());
+            done.lock().unwrap().push((t, out));
+        });
+        self.say(&format!("subtask started{}: {} · its row shows below while it works; /tasks lists them",
+            if write { " (may edit files)" } else { " (read-only)" }, task.chars().take(60).collect::<String>()));
+        Ok(())
+    }
+
+    /// Subtasks that finished since the last look: shown, and added to the model's context.
+    fn collect_subtasks(&mut self) -> Result<()> {
+        let done: Vec<(String, String)> = std::mem::take(&mut *self.subtasks.lock().unwrap());
+        for (task, out) in done {
+            crate::out!("{}", self.agent.ui.accent(&format!("● subtask done: {}", task.chars().take(70).collect::<String>())));
+            crate::tui::print_above(&format!("{}\n", out.trim_end()));
+            crate::add_context(&mut self.agent, &format!("[a background subtask the person started has finished]\nTask: {task}\nResult:\n{}", out.trim_end()))?;
+            self.agent.ingest_subagents();
+        }
+        if crate::tui::active() {
+            crate::tui::set_stats(self.agent.tui_stats());
+        }
+        Ok(())
+    }
+
+    /// /tasks: this session's helper agents.
+    fn tasks_view(&self) {
+        let st = &self.agent.s.state_dir;
+        let now = crate::session::now();
+        let mut any = false;
+        for e in std::fs::read_dir(st.join("running")).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default() {
+            let v: Value = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            crate::out!("  {} {}  {}", self.agent.ui.accent("⠿ running"), v["task"].as_str().unwrap_or(""),
+                self.agent.ui.dim(&format!("turn {} · {:.0}s · {}", v["turn"].as_u64().unwrap_or(0), now - v["started"].as_f64().unwrap_or(now), v["last"].as_str().unwrap_or(""))));
+            any = true;
+        }
+        for line in std::fs::read_to_string(st.join("subagents.jsonl")).unwrap_or_default().lines() {
+            let v: Value = serde_json::from_str(line).unwrap_or_default();
+            crate::out!("  {} {}  {}", if v["status"] == "done" { "✓ done   " } else { "✗ ended  " }, v["task"].as_str().unwrap_or("").chars().take(60).collect::<String>(),
+                self.agent.ui.dim(&format!("{} turns · in {} out {} · {}", v["turns"], crate::meter::commas(v["input_tokens"].as_u64().unwrap_or(0)),
+                    crate::meter::commas(v["output_tokens"].as_u64().unwrap_or(0)), v["session"].as_str().unwrap_or(""))));
+            any = true;
+        }
+        if !any {
+            self.say("no helper agents in this session yet (/subtask TASK starts one; the model starts them with `flash sub`)");
+        }
+    }
+
     /// The chat with the live area: the input box, what runs, and the footer.
     fn run_tui(mut self, resuming: bool, first: Option<String>) -> Result<i32> {
         let running = self.agent.s.state_dir.join("running");
@@ -447,7 +703,12 @@ impl Repl {
                                 crate::tui::Input::Quit => break,
                                 _ => {}
                             },
-                            None => crate::tui::tick(),
+                            None => {
+                                crate::tui::tick();
+                                if !self.subtasks.lock().unwrap().is_empty() {
+                                    let _ = self.collect_subtasks();
+                                }
+                            }
                         }
                     }
                     match got { Some(t) => t, None => break 0 }
@@ -656,7 +917,13 @@ impl Repl {
             "/exit" | "/q" => "/quit",
             "/clear" => "/new",
             "/branch" => "/fork",
-            "/?" => "/help",
+            "/?" | "/keybindings" | "/keys" => "/help",
+            "/reset" => "/new",
+            "/continue" => "/resume",
+            "/checkpoint" => "/rewind",
+            "/bashes" => "/tasks",
+            "/settings" => "/config",
+            "/cost" | "/stats" => "/usage",
             c => c,
         };
         match cmd {
@@ -888,6 +1155,7 @@ Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\
                 self.switch_to(&d, true)?;
                 self.say(&format!("forked {from} → {} (the original is unchanged)", d.file_name().unwrap().to_string_lossy()));
             }
+            "/context" if arg != "edit" => self.context_view(),
             "/context" => {
                 let paused = crate::tui::active().then(crate::tui::suspend);
                 let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".into());
@@ -998,6 +1266,169 @@ always allowed in this project: {}\nthis session: {}\n(\"permissions\" in ~/.fla
                 let sb = crate::sandbox::Sandbox::from_config(&self.agent.cfg, &self.agent.cfg.workdir(), &self.agent.s.dir, false);
                 self.say(&format!("sandbox: {} (\"sandbox\" in ~/.flash/config.json sets the default)", sb.describe()));
             }
+            "/btw" | "/recap" => {
+                let q = if cmd == "/recap" {
+                    "Summarize this whole session in one line: what was asked, what was done, what is open.".to_string()
+                } else if arg.is_empty() {
+                    anyhow::bail!("usage: /btw QUESTION");
+                } else {
+                    arg.to_string()
+                };
+                let was_focus = self.agent.ui.focus;
+                match self.side(&q) {
+                    Ok(_) => {}
+                    Err(e) => crate::out!("{}", self.agent.ui.warn(&e)),
+                }
+                self.agent.ui.focus = was_focus;
+                self.say("(side answer: not added to the conversation)");
+            }
+            "/compact" => {
+                let before = self.agent.context_tokens();
+                match self.agent.compact_with(true, (!arg.is_empty()).then_some(arg)) {
+                    Ok(true) => self.say(&format!("compacted: about {} -> {} tokens", crate::meter::commas(before), crate::meter::commas(self.agent.context_tokens()))),
+                    Ok(false) => self.say("nothing to compact yet (the recent messages are all kept)"),
+                    Err(_) => self.say("stopped"),
+                }
+                if crate::tui::active() {
+                    crate::tui::set_stats(self.agent.tui_stats());
+                }
+            }
+            "/rewind" => self.rewind(arg)?,
+            "/focus" => {
+                self.agent.ui.focus = !self.agent.ui.focus;
+                self.say(if self.agent.ui.focus { "focus view: tool details hidden (/focus shows them again)" } else { "tool details shown" });
+            }
+            "/goal" => {
+                match arg {
+                    "" => {
+                        let g = self.agent.s.meta.get("goal").and_then(|g| g.as_str()).map(String::from);
+                        self.say(&match g { Some(g) => format!("goal: {g}  (/goal clear removes it)"), None => "no goal; /goal CONDITION sets one".into() });
+                    }
+                    "clear" | "off" => {
+                        self.agent.s.meta.remove("goal");
+                        self.agent.s.save_meta()?;
+                        self.agent.queue_note("[harness] the person cleared the standing goal.");
+                        self.say("goal cleared");
+                    }
+                    g => {
+                        self.agent.s.set("goal", json!(g));
+                        self.agent.s.save_meta()?;
+                        self.say(&format!("goal set: {g}"));
+                        self.goal_turns(g)?;
+                    }
+                }
+            }
+            "/subtask" => {
+                let write = arg.starts_with("--write");
+                let task = arg.trim_start_matches("--write").trim();
+                if task.is_empty() {
+                    anyhow::bail!("usage: /subtask [--write] TASK");
+                }
+                self.start_subtask(task, write)?;
+            }
+            "/tasks" => self.tasks_view(),
+            "/review" | "/security-review" => {
+                let target = if arg.is_empty() { "the uncommitted changes (`git diff HEAD` and untracked files)".to_string() } else { format!("`{arg}`") };
+                let what = if cmd == "/review" {
+                    "correctness bugs: wrong logic, unhandled cases, broken error handling, races, resource leaks, API misuse"
+                } else {
+                    "security problems: injection, path traversal, unsafe deserialization, secrets in code, missing authorization, unsafe defaults"
+                };
+                self.agent.plan_mode = true;
+                let r = self.turn(&format!("Review {target} in this repository for {what}. Read the surrounding code where needed. \
+Report only real findings, most severe first, each with file:line, what goes wrong and a concrete failing scenario; say \
+plainly if there are none. No style comments. Do not change any files: your commands run read-only this turn."));
+                self.agent.plan_mode = false;
+                r?;
+            }
+            "/memory" => {
+                let wd = self.agent.cfg.workdir();
+                let file = if arg == "user" {
+                    crate::config::flash_home().join("AGENTS.md")
+                } else {
+                    let root = std::process::Command::new("git").arg("-C").arg(&wd).args(["rev-parse", "--show-toplevel"]).output().ok()
+                        .filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).unwrap_or(wd.clone());
+                    if root.join("CLAUDE.md").exists() && !root.join("AGENTS.md").exists() { root.join("CLAUDE.md") } else { root.join("AGENTS.md") }
+                };
+                let before = std::fs::read_to_string(&file).unwrap_or_default();
+                let paused = crate::tui::active().then(crate::tui::suspend);
+                let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".into());
+                let st = std::process::Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
+                if let Some(dir) = paused {
+                    crate::tui::resume(dir);
+                }
+                st?;
+                let after = std::fs::read_to_string(&file).unwrap_or_default();
+                if after != before {
+                    let shown: String = after.chars().take(20000).collect();
+                    self.agent.queue_note(&format!("[harness] the person updated {}; it now reads:\n{shown}", file.display()));
+                    self.say(&format!("saved {} · the model gets the new text with your next message", file.display()));
+                } else {
+                    self.say("no changes");
+                }
+            }
+            "/add-dir" => {
+                if arg.is_empty() {
+                    let dirs: Vec<String> = self.agent.cfg.get("extra_dirs").and_then(|d| d.as_array()).into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect();
+                    self.say(&if dirs.is_empty() { "no extra folders; /add-dir PATH adds one".into() } else { format!("extra folders: {}", dirs.join(", ")) });
+                } else {
+                    let p = std::fs::canonicalize(expand_tilde(arg)).map_err(|e| anyhow::anyhow!("{arg}: {e}"))?;
+                    let mut dirs = self.agent.cfg.get("extra_dirs").and_then(|d| d.as_array()).cloned().unwrap_or_default();
+                    if !dirs.contains(&json!(p.display().to_string())) {
+                        dirs.push(json!(p.display().to_string()));
+                    }
+                    self.agent.cfg.0.insert("extra_dirs".into(), Value::Array(dirs));
+                    self.agent.save_config()?;
+                    self.agent.queue_note(&format!("[harness] the person added the folder {} to this session: you may read and change files there.", p.display()));
+                    self.say(&format!("added {} (writable in the workspace sandbox too)", p.display()));
+                }
+            }
+            "/cd" => {
+                if arg.is_empty() {
+                    anyhow::bail!("usage: /cd PATH");
+                }
+                let p = std::fs::canonicalize(expand_tilde(arg)).map_err(|e| anyhow::anyhow!("{arg}: {e}"))?;
+                if !p.is_dir() {
+                    anyhow::bail!("{} is not a folder", p.display());
+                }
+                self.agent.cfg.0.insert("workdir".into(), json!(p.display().to_string()));
+                self.agent.save_config()?;
+                self.agent.queue_note(&format!("[harness] the person moved this session to the folder {}: your commands now run there.", p.display()));
+                self.say(&format!("now working in {}", p.display()));
+            }
+            "/config" => {
+                if let Some((k, v)) = arg.split_once('=') {
+                    let (k, v) = (k.trim(), v.trim());
+                    let val: Value = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
+                    self.agent.cfg.0.insert(k.into(), val.clone());
+                    self.agent.save_config()?;
+                    self.say(&format!("{k} = {val} (this session; ~/.flash/config.json for every new one)"));
+                    if ["provider", "api_base", "api_key_env"].contains(&k) {
+                        self.say("the service changes take effect in a /new session");
+                    }
+                } else {
+                    let mut keys: Vec<(&String, &Value)> = self.agent.cfg.0.iter().filter(|(k, v)| !v.is_null() && !k.starts_with('_') && (arg.is_empty() || k.contains(arg))).collect();
+                    keys.sort_by(|a, b| a.0.cmp(b.0));
+                    for (k, v) in keys {
+                        crate::out!("  {}{}", self.agent.ui.accent(&format!("{k:<24}")), v);
+                    }
+                    self.say("/config KEY=VALUE changes one for this session");
+                }
+            }
+            "/hooks" => {
+                let cfg = crate::config::read_object(&crate::config::flash_home().join("config.json")).unwrap_or_default();
+                match cfg.get("hooks").and_then(|h| h.as_object()) {
+                    Some(h) if !h.is_empty() => {
+                        for (event, list) in h {
+                            crate::out!("  {}  {}", self.agent.ui.accent(&format!("{event:<17}")), list);
+                        }
+                    }
+                    _ => self.say("no hooks; they go in ~/.flash/config.json under \"hooks\" (pre_bash, post_bash, post_turn, on_session_start)"),
+                }
+            }
+            "/doctor" => {
+                let _ = commands::cmd_doctor(&self.overrides);
+            }
             "/mcp" if crate::tui::active() => {
                 let servers = crate::mcp::servers();
                 if servers.is_empty() {
@@ -1038,6 +1469,14 @@ always allowed in this project: {}\nthis session: {}\n(\"permissions\" in ~/.fla
             other => anyhow::bail!("unknown command {other}; /help lists them"),
         }
         Ok(true)
+    }
+}
+
+fn expand_tilde(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        None if p == "~" => PathBuf::from(std::env::var("HOME").unwrap_or_default()),
+        None => PathBuf::from(p),
     }
 }
 
@@ -1244,8 +1683,10 @@ mod tests {
         let ctx = Context::new(&h);
         let (start, m) = c.complete("/ef", 3, &ctx).unwrap();
         assert_eq!((start, m.iter().map(|p| p.replacement.as_str()).collect::<Vec<_>>()), (0, vec!["/effort "]));
-        let (_, m) = c.complete("/d", 2, &ctx).unwrap();
+        let (_, m) = c.complete("/di", 3, &ctx).unwrap();
         assert_eq!(m.len(), 1); // /diff
+        let (_, m) = c.complete("/d", 2, &ctx).unwrap();
+        assert_eq!(m.len(), 2); // /diff, /doctor
         let (start, m) = c.complete("/theme l", 8, &ctx).unwrap();
         assert_eq!((start, m[0].replacement.as_str()), (7, "light"));
         let (_, m) = c.complete("/resume 2026", 12, &ctx).unwrap();

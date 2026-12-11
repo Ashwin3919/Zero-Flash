@@ -379,7 +379,7 @@ pub fn cmd_doctor(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
         if !ok {
             bad += 1;
         }
-        println!("{} {what}", if ok { "ok  " } else { "FAIL" });
+        crate::tui::print_above(&format!("{} {what}\n", if ok { "ok  " } else { "FAIL" }));
     };
     let home = flash_home();
     let cfg_path = home.join("config.json");
@@ -418,7 +418,7 @@ pub fn cmd_doctor(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
     line(true, format!("hooks: {}", hooks.and_then(|h| h.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))).filter(|s| !s.is_empty()).unwrap_or_else(|| "none".into())));
     let skills = crate::context::skills(&std::env::current_dir()?);
     line(true, format!("skills here: {}", if skills.is_empty() { "none".into() } else { skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ") }));
-    println!("{}", if bad == 0 { "All checks passed (offline; `flash check` makes one live request)." } else { "Some checks failed." });
+    crate::tui::print_above(&format!("{}\n", if bad == 0 { "All checks passed (offline; `flash check` makes one live request)." } else { "Some checks failed." }));
     Ok(if bad == 0 { 0 } else { 1 })
 }
 

@@ -74,6 +74,8 @@ pub struct Display {
     md: crate::render::Markdown,
     /// Render replies as Markdown (a colour terminal only).
     pub markdown: bool,
+    /// Focus view: tool calls are not printed (the live area still shows what runs).
+    pub focus: bool,
 }
 
 impl Display {
@@ -81,7 +83,7 @@ impl Display {
         let color = unsafe { libc::isatty(2) } == 1 && std::env::var_os("NO_COLOR").is_none();
         let markdown = color && unsafe { libc::isatty(1) } == 1;
         Display { color, quiet, terminal: true, theme: Theme::Dark, show_thinking: false, at_line_start: true, in_thinking: false,
-                  sink: None, md: crate::render::Markdown::new(), markdown }
+                  sink: None, md: crate::render::Markdown::new(), markdown, focus: false }
     }
 
     /// No terminal output: everything goes to `sink` (ACP, web).
@@ -245,6 +247,9 @@ impl Display {
             let label = if description.is_empty() { command.lines().next().unwrap_or("bash").to_string() } else { description.to_string() };
             crate::tui::set_tool(Some(label));
         }
+        if self.focus {
+            return;
+        }
         let first_line = command.lines().next().unwrap_or("");
         let limit = if crate::tui::active() { crate::tui::screen_cols().saturating_sub(8) } else { 160 };
         let first: String = first_line.chars().take(limit).collect();
@@ -258,6 +263,9 @@ impl Display {
         self.emit(Event::ToolEnd { exit: rc, duration: dur, killed, output: output.into() });
         if crate::tui::active() {
             crate::tui::set_tool(None);
+        }
+        if self.focus {
+            return;
         }
         let s = if killed { format!("  └ killed after timeout ({dur:.1}s)") } else { format!("  └ exit {rc}, {dur:.1}s") };
         let s = if rc != 0 || killed { self.warn(&s) } else { self.dim(&s) };

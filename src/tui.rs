@@ -348,6 +348,14 @@ pub fn delivered() {
 pub fn hint(s: &str) {
     with(|p| p.hint = Some((s.to_string(), Instant::now())));
 }
+/// Put text in the input box (the person can edit and send it again).
+pub fn set_input(text: &str) {
+    with(|p| {
+        p.input = text.chars().collect();
+        p.cursor = p.input.len();
+    });
+}
+
 pub fn set_ask(lines: Option<Vec<String>>) {
     with(|p| p.ask = lines);
 }

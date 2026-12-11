@@ -38,6 +38,9 @@ impl Sandbox {
         let mut writable = vec![session.to_path_buf()];
         if mode == Mode::WorkspaceWrite {
             writable.push(workdir.to_path_buf());
+            for d in cfg.get("extra_dirs").and_then(|d| d.as_array()).into_iter().flatten().filter_map(|d| d.as_str()) {
+                writable.push(PathBuf::from(d));
+            }
         }
         for t in [std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/private/tmp"), PathBuf::from("/private/var/folders")] {
             if t.exists() {

@@ -99,10 +99,23 @@ Replies render as Markdown. After a turn that changed files, a short diff is sho
 | `/undo` | put files back as they were before your last message (asks first) |
 | `/copy [N\|code]` | copy the last reply (`2`: the one before; `code`: its code block) |
 | `/fork` | copy this conversation into a new session and continue there (also `/branch`) |
-| `/context` | open the model's transcript in `$EDITOR`; your edit is what gets sent next |
+| `/btw QUESTION` | a side question, answered from the conversation but not added to it |
+| `/rewind [N]` | go back to before one of your messages: conversation, files, or both; the message returns to the input (also `/checkpoint`) |
+| `/compact [FOCUS]` | summarize older messages now, optionally steering what the summary keeps |
+| `/context` | what fills the context, by kind, as a bar; `/context edit` opens the transcript in `$EDITOR` |
+| `/recap` | a one-line summary of the session |
+| `/focus` | hide tool details, show only your messages and the answers (toggle) |
 | `/thinking [on\|off]` | show the model's reasoning as it streams |
 | `/export [FILE]` | save the session as HTML (or Markdown: `/export notes.md`) |
 | `/plan TASK` | the model investigates read-only and proposes a plan; you approve before it acts |
+| `/goal CONDITION` | a standing goal: it keeps working (up to 7 turns) until it reports the goal met; `/goal clear` |
+
+**Agents**
+
+| Command | What it does |
+|---|---|
+| `/subtask [--write] TASK` | a helper agent works in the background while you keep chatting; its answer comes back into the context |
+| `/tasks` | running and finished helper agents of this session (also `/bashes`) |
 
 **Project**
 
@@ -111,15 +124,21 @@ Replies render as Markdown. After a turn that changed files, a short diff is sho
 | `/init` | write or improve `AGENTS.md` (build/test commands, layout, conventions) |
 | `/commit [HINT]` | commit the changes with a message the model writes (never pushes) |
 | `/pr [HINT]` | push the branch and open a pull request with `gh` (asks before pushing) |
+| `/review [TARGET]` | review the uncommitted changes (or a path or branch) for bugs, read-only |
+| `/security-review` | the same, for security problems |
+| `/memory [user]` | edit this project's `AGENTS.md` (or yours); the model gets the new text |
+| `/add-dir PATH` | another folder the model may work in (writable under the workspace sandbox) |
+| `/cd PATH` | move the session to another folder, keeping the conversation |
 
 **Session**
 
 | Command | What it does |
 |---|---|
-| `/new` | new session in this folder (also `/clear`) |
-| `/resume [ID]` | switch to an earlier session; no id lists this folder's |
+| `/new` | new session in this folder (also `/clear`, `/reset`) |
+| `/resume [ID]` | switch to an earlier session; no id lists this folder's (also `/continue`) |
 | `/rename TITLE` | name this session |
-| `/status`, `/usage` | model, key, context size, tokens, cost |
+| `/status`, `/usage` | model, key, context size, tokens, cost (also `/cost`, `/stats`) |
+| `/config [KEY=VALUE]` | this session's settings; set one (also `/settings`) |
 | `/session` | where this session is saved |
 | `/quit` | leave (also `/exit`) |
 
@@ -138,10 +157,12 @@ Replies render as Markdown. After a turn that changed files, a short diff is sho
 | `/permissions [auto\|ask\|yolo]` | when commands ask first; what is always allowed here |
 | `/sandbox [off\|workspace-write\|read-only] [no-network]` | run bash in a sandbox |
 | `/mcp` | your MCP servers and their tools |
+| `/hooks` | your hooks |
+| `/doctor` | check config, key, tools, folders |
 | `/skills` | skills a new session here is told about |
 | `/theme dark\|light\|mono` | colours |
 | `/vim` | vim keys in the input (toggle) |
-| `/help` | all commands and keys |
+| `/help` | all commands and keys (also `/keys`, `/keybindings`) |
 
 ---
 

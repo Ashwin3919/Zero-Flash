@@ -326,6 +326,62 @@ impl Agent {
         }
     }
 
+    /// A harness note for the model, sent with the next request.
+    pub fn queue_note(&mut self, text: &str) {
+        self.notes.push(text.to_string());
+    }
+
+    /// A side question (/btw, /recap): answered from the conversation so far with one request, and not added to it.
+    pub fn side_question(&mut self, question: &str) -> Result<String, String> {
+        let mut items = self.items.clone();
+        let note = format!("[harness] A side question from the person. Answer it briefly from what you know so far, in plain \
+text, without calling any tool; it is not part of the task and is not kept in the conversation.\n\n{question}");
+        let model = self.cfg.model();
+        self.provider.add_note(&mut items, &model, &note);
+        let cfg = self.cfg.clone();
+        let prompt = self.prompt.clone();
+        let tools = vec![tool::spec(&self.user)]; // the history may hold tool calls, which some APIs require tools for
+        match self.call(&cfg, &prompt, Some(&items), &tools, "side") {
+            Ok((r, lat)) => {
+                self.account(&r, lat, "side", &cfg);
+                let (_, _, text) = self.provider.digest(&r, false);
+                let _ = self.s.save_meta();
+                Ok(text)
+            }
+            Err(Fail::Cancelled) => Err("stopped".into()),
+            Err(Fail::Model(e)) => Err(e.text()),
+        }
+    }
+
+    /// The person's messages in the transcript: (item index, text), oldest first.
+    pub fn user_turns(&self) -> Vec<(usize, String)> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m["role"] == "user")
+            .filter_map(|(i, m)| {
+                let has_result = m["content"].as_array().map(|c| c.iter().any(|b| b["type"] == "tool_result")).unwrap_or(false);
+                let t = compaction::text(&m["content"]);
+                let t = match t.find("</context>") {
+                    Some(k) if t.starts_with("<context>") => t[k + 10..].trim_start().to_string(),
+                    _ => t,
+                };
+                (!has_result && !t.starts_with("[harness]") && !t.starts_with("[the person ran") && !t.starts_with(compaction::PREFIX) && !t.trim().is_empty())
+                    .then_some((i, t))
+            })
+            .collect()
+    }
+
+    /// Cut the conversation back to before item `index` (a user message).
+    pub fn rewind_to(&mut self, index: usize, label: &str) -> Result<()> {
+        self.items.truncate(index);
+        self.s.meta.remove("compaction_usage");
+        self.notes.push(format!("[harness] the person rewound the conversation to before their message “{}”; what came after it is gone.",
+                                label.chars().take(80).collect::<String>()));
+        self.s.journal("rewind", json!({"to_item": index}));
+        self.save()
+    }
+
     pub fn is_subagent(&self) -> bool {
         self.s.meta.get("parent").map(|p| !p.is_null()).unwrap_or(false)
     }
@@ -376,7 +432,7 @@ impl Agent {
         let max = cfg.u64("max_retries").unwrap_or(6) as u32;
         let key = provider::key_env(cfg, self.provider.as_ref()).and_then(|e| std::env::var(e).ok()).filter(|k| !k.is_empty());
         let (mut tries, mut net_tries) = (0u32, 0u32);
-        let show = purpose == "turn";
+        let show = purpose == "turn" || purpose == "side";
         loop {
             if self.cancelled() {
                 return Err(Fail::Cancelled);
@@ -507,6 +563,11 @@ impl Agent {
 
     /// Summarize older messages when the context passes the threshold (or, with `force`, after an overflow).
     pub fn compact(&mut self, force: bool) -> Result<bool, Fail> {
+        self.compact_with(force, None)
+    }
+
+    /// Compaction, with what the person wants the summary to focus on (/compact FOCUS).
+    pub fn compact_with(&mut self, force: bool, focus: Option<&str>) -> Result<bool, Fail> {
         let opts = compaction::settings(&self.cfg);
         let before = self.context_tokens();
         let limit = compaction::threshold(self.window(), &opts);
@@ -526,7 +587,10 @@ impl Agent {
             if messages.is_empty() && previous.is_empty() {
                 continue;
             }
-            let content = compaction::prompt(&messages, &previous, split);
+            let mut content = compaction::prompt(&messages, &previous, split);
+            if let Some(f) = focus.filter(|f| !f.trim().is_empty()) {
+                content += &format!("\n\nThe person asked this summary to focus on: {f}");
+            }
             let items = vec![self.provider.user(&content)];
             let mut cap = self.cfg.u64("max_output_tokens").unwrap_or(16384);
             if let Some(w) = self.window() {
