@@ -156,6 +156,7 @@ pub struct Stats {
 }
 
 pub struct SubRow {
+    pub dir: String,
     pub task: String,
     pub started: f64,
     pub turn: u64,
@@ -181,6 +182,13 @@ struct Pane {
     cursor_row: usize,
     frame: usize,
     partial: String,
+    /// The selected subagent row (↓ in an empty input), to open with Enter.
+    sub_sel: Option<usize>,
+    /// While a subagent is open, the main session's output waits here.
+    holding: bool,
+    held: String,
+    /// The footer while a subagent is open.
+    viewing: Option<String>,
 }
 
 static SCREEN: Mutex<Option<Pane>> = Mutex::new(None);
@@ -283,6 +291,36 @@ pub fn redraw() {
 
 /// Print whole lines above the live area (a partial last line waits for its newline).
 pub fn print_above(text: &str) {
+    {
+        let mut g = SCREEN.lock().unwrap();
+        if let Some(p) = g.as_mut() {
+            if p.holding {
+                p.held.push_str(text);
+                return;
+            }
+        }
+    }
+    print_view(text);
+}
+
+/// While a subagent is open: the main session's output waits (`hold(true)`); `hold(false)` prints it.
+pub fn hold(on: bool, viewing: Option<String>) {
+    let held = {
+        let mut g = SCREEN.lock().unwrap();
+        let Some(p) = g.as_mut() else { return };
+        p.holding = on;
+        p.viewing = viewing;
+        p.sub_sel = None;
+        if on { String::new() } else { std::mem::take(&mut p.held) }
+    };
+    if !held.is_empty() {
+        print_view(&held);
+    }
+    redraw();
+}
+
+/// Print above the live area even while holding (the open subagent's lines).
+pub fn print_view(text: &str) {
     let mut g = SCREEN.lock().unwrap();
     let Some(p) = g.as_mut() else {
         print!("{text}");
@@ -385,6 +423,7 @@ fn read_running(dir: &PathBuf) -> Vec<SubRow> {
             continue;
         }
         rows.push(SubRow {
+            dir: v["dir"].as_str().unwrap_or("").to_string(),
             task: v["task"].as_str().unwrap_or("").to_string(),
             started: v["started"].as_f64().unwrap_or(0.0),
             turn: v["turn"].as_u64().unwrap_or(0),
@@ -408,10 +447,13 @@ fn render(p: &Pane) -> (Vec<String>, usize, usize) {
     for q in &p.queued {
         lines.push(fit(&format!("  {}↳ queued{}  {}", dim(), RESET, short(q, w.saturating_sub(14))), w - 1));
     }
-    for s in p.subs.iter().take(6) {
+    for (i, s) in p.subs.iter().take(6).enumerate() {
         let el = secs(Duration::from_secs_f64((now - s.started).max(0.0)));
         let last = if s.last.is_empty() { String::new() } else { format!(" · {}", short(&s.last, 40)) };
-        lines.push(fit(&format!("  {}{spin}{RESET} {}subagent{RESET}  {}  {}· turn {} {el}{last}{RESET}",
+        let selected = p.sub_sel == Some(i);
+        let mark = if selected { format!("{}{BOLD}›{RESET}", accent()) } else { " ".into() };
+        let open = if selected { format!("  {}⏎ open{RESET}", accent()) } else { String::new() };
+        lines.push(fit(&format!(" {mark}{}{spin}{RESET} {}subagent{RESET}  {}  {}· turn {} {el}{last}{RESET}{open}",
             accent(), BOLD, short(&s.task, 48), dim(), s.turn), w - 1));
     }
     if p.subs.len() > 6 {
@@ -467,8 +509,10 @@ fn render(p: &Pane) -> (Vec<String>, usize, usize) {
 
     // footer: left the mode and keys, right the context and spend
     let s = &p.stats;
-    let left = match &p.hint {
-        Some((h, _)) => format!("{}{h}{RESET}", warn()),
+    let left = match (&p.hint, &p.viewing) {
+        (None, Some(v)) => format!("  {}{BOLD}◆ {v}{RESET}{}  ⏎ message it · esc back{RESET}", accent(), dim()),
+        (h, _) => match h {
+        Some((h, _)) => format!("  {}{h}{RESET}", warn()),
         None => {
             let perm = match s.permissions.as_str() {
                 "yolo" => format!("{}yolo{RESET}", bad()),
@@ -477,9 +521,10 @@ fn render(p: &Pane) -> (Vec<String>, usize, usize) {
             };
             let sb = if s.sandbox == "off" || s.sandbox.is_empty() { String::new() } else { format!(" · sandbox {}{}{RESET}", good(), s.sandbox) };
             let keys = if p.working.is_some() { "esc stop · ⏎ queue" } else { "⏎ send · ⇧⏎ newline" };
+            let keys = if !p.subs.is_empty() && p.input.is_empty() { format!("↓ open subagent · {keys}") } else { keys.to_string() };
             format!("{}  {perm}{}{sb} · {keys}{RESET}", dim(), dim())
         }
-    };
+    }};
     let pct = s.window.map(|win| (s.context as f64 / win as f64 * 100.0).min(100.0));
     let ctx = match (pct, s.window) {
         (Some(pc), Some(win)) => {
@@ -492,10 +537,14 @@ fn render(p: &Pane) -> (Vec<String>, usize, usize) {
     let cost = s.cost.map(|c| format!(" · ${c:.2}")).unwrap_or_default();
     let subs = if s.subagents > 0 { format!(" · {} sub", s.subagents) } else { String::new() };
     let model = s.model.rsplit('/').next().unwrap_or("").to_string();
-    let right = format!("{ctx}{} · ↑{} ↓{}{cost}{subs} · {model}{RESET}  ", dim(), human(s.input), human(s.output));
+    let right = if p.viewing.is_some() {
+        format!("{ctx}{RESET}  ")
+    } else {
+        format!("{ctx}{} · ↑{} ↓{}{cost}{subs} · {model}{RESET}  ", dim(), human(s.input), human(s.output))
+    };
     // narrow screens: drop the key hints first, then shorten the right side
     let mut left = left;
-    if width(&left) + width(&right) + 1 >= w {
+    if width(&left) + width(&right) + 1 >= w && p.viewing.is_none() {
         if let Some(i) = left.rfind(" · ") {
             if p.hint.is_none() {
                 left = left[..i].to_string() + RESET;
@@ -593,6 +642,8 @@ pub enum Input {
     Quit,
     /// Esc or Ctrl+C while working; Ctrl+C with an empty box when idle shows a hint first.
     Interrupt,
+    /// Enter on a selected subagent row: its session folder.
+    Open(String),
     None,
 }
 
@@ -711,6 +762,7 @@ impl Editor {
                         return Input::None;
                     }
                     KeyCode::Char(c) if !ctrl => {
+                        p.sub_sel = None;
                         p.input.insert(p.cursor, c);
                         p.cursor += 1;
                         self.hist_pos = None;
@@ -719,6 +771,19 @@ impl Editor {
                         p.input.insert(p.cursor, '\n');
                         p.cursor += 1;
                     }
+                    KeyCode::Enter if p.sub_sel.is_some() && p.input.is_empty() => {
+                        if let Some(s) = p.sub_sel.and_then(|i| p.subs.get(i)) {
+                            result = Input::Open(s.dir.clone());
+                        }
+                        p.sub_sel = None;
+                    }
+                    KeyCode::Down if p.input.is_empty() && p.popup.is_empty() && !p.subs.is_empty() => {
+                        p.sub_sel = Some(p.sub_sel.map(|i| (i + 1).min(p.subs.len().min(6) - 1)).unwrap_or(0));
+                    }
+                    KeyCode::Up if p.sub_sel.is_some() => {
+                        p.sub_sel = match p.sub_sel { Some(0) | None => None, Some(i) => Some(i - 1) };
+                    }
+                    KeyCode::Esc if p.sub_sel.is_some() => p.sub_sel = None,
                     KeyCode::Enter => {
                         // a selected /command completes before it is sent
                         if !p.popup.is_empty() && p.input.first() == Some(&'/') && !p.input.contains(&' ') {

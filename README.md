@@ -80,6 +80,7 @@ gives the plain line-by-line chat instead.
 | `Tab` | complete `/commands`, their arguments, `@paths` and file names |
 | `↑` / `↓` | message history (kept across sessions) |
 | `Esc` | stop the running turn |
+| `↓` then `Enter` on a subagent row | open that helper's session: watch it live, message it; `Esc` comes back |
 | type + `Enter` while it works | queue a message for the model's next step |
 | `Ctrl+C` | stop the running turn (twice: quit) |
 | `Ctrl+D` | quit |
@@ -116,6 +117,7 @@ Replies render as Markdown. After a turn that changed files, a short diff is sho
 |---|---|
 | `/subtask [--write] TASK` | a helper agent works in the background while you keep chatting; its answer comes back into the context |
 | `/tasks` | running and finished helper agents of this session (also `/bashes`) |
+| `/enter [N]` | open a helper's session (running or finished): its conversation, live; messages you type go to it (also `/agents`) |
 
 **Project**
 

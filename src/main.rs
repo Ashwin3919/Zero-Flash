@@ -425,7 +425,7 @@ fn cmd_sub(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
                     .and_then(|a| a["description"].as_str().map(String::from))
                     .unwrap_or_default();
                 let rec = json!({"task": task1.lines().next().unwrap_or(""), "started": started, "pid": std::process::id(),
-                                 "turn": m["turn"], "last": last});
+                                 "turn": m["turn"], "last": last, "dir": own.display().to_string()});
                 let _ = std::fs::write(&file, rec.to_string());
                 std::thread::sleep(std::time::Duration::from_millis(1000));
             }

@@ -307,6 +307,13 @@ Port of Freehand's `compaction.py` (itself adapted from pi-mono, MIT).
   `.state/subagents.jsonl`. The parent reads new lines after each tool round (`ingest_subagents`) and adds them to its
   meta and cost, so the status line, `/usage` and `max_cost_usd` include them.
 - Its session is marked `subagent: true` and hidden from `flash sessions`, `-c` and `/resume`.
+- While it runs it refreshes `<parent>/.state/running/<id>.json` every second (task, turn, current step, pid, its
+  session folder); the parent's interface draws a row from it and drops rows whose process is gone.
+- **Entering a subagent.** In the interface, ↓ selects a row and Enter opens it (or `/enter N`, also for finished
+  ones). The view replays the child's `log/journal.jsonl` (its question, replies, each command with the first lines
+  of its output) and follows it live. The parent's output is held (`tui::hold`) and printed on return; the parent's
+  approval requests are still answered inside the view. A message typed there is appended to the child's
+  `.state/inbox.jsonl`; the child's loop reads new lines before each model call and delivers them as user messages.
 
 `chore_model` is used for compaction summaries, for `/commit` (for that turn only), and as the subagent default.
 Each call is priced with the config it was made with.

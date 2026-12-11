@@ -708,7 +708,20 @@ text, without calling any tool; it is not part of the task and is not kept in th
             }
             self.adopt_edits("before the call");
             self.flush_notes();
-            let queued: Vec<String> = std::mem::take(&mut *self.inbox.lock().unwrap());
+            let mut queued: Vec<String> = std::mem::take(&mut *self.inbox.lock().unwrap());
+            // messages written to .state/inbox.jsonl (the person, watching this session from another one)
+            if let Ok(text) = std::fs::read_to_string(self.s.state_dir.join("inbox.jsonl")) {
+                let seen = self.s.n("inbox_file_lines") as usize;
+                let lines: Vec<&str> = text.lines().collect();
+                for l in lines.iter().skip(seen) {
+                    if let Some(t) = serde_json::from_str::<Value>(l).ok().and_then(|v| v["text"].as_str().map(String::from)) {
+                        queued.push(format!("[a message from the person, who is watching this session] {t}"));
+                    }
+                }
+                if lines.len() > seen {
+                    self.s.set("inbox_file_lines", json!(lines.len()));
+                }
+            }
             for text in queued {
                 let m = self.provider.user(&text);
                 self.items.push(m);
