@@ -75,54 +75,54 @@ Process model:
 
 ## 3. Module map
 
-| File | Lines | Responsibility |
-|---|---|---|
-| `main.rs` | 370 | the binary: argument parsing (a `Parsed` value, no exits inside), session choice, subcommand dispatch, `-p`, Ctrl+C |
-| `lib.rs` | 40 | the module tree and its layering |
-| `app.rs` | 140 | the application layer every front end shares: `open_session(Launch)`, `submit`, `add_context`, config precedence |
-| `subagent.rs` | 210 | `flash sub`: inherited settings, read-only restriction, heartbeat file, report to the parent |
-| `agent/mod.rs` | 300 | the `Agent`: its transcript, notes, inbox, edits adopted from disk, rewind, resume, finish |
-| `agent/turn.rs` | 330 | the loop (`run_turn` and its phases), error recovery, progress reminders |
-| `agent/model.rs` | 155 | one model call with retries (carrying out `retry::decide`), accounting, side questions |
-| `agent/bash.rs` | 95 | one bash call: permission gate, hooks, sandboxed run, journal |
-| `agent/compact.rs` | 140 | compaction driver |
-| `agent/usage.rs` | 80 | status line, interface footer stats, subagent cost roll-up |
-| `agent/outcome.rs` | 95 | `Status` (names, exit codes), `Outcome`, `Interrupted`, `Fail` |
-| `retry.rs` | 180 | `ModelError` and the retry policy as a pure function (`decide`), with its waits |
-| `provider/mod.rs` | 250 | `Provider` trait, `Request`/`Reply`/`Usage`, HTTP POST + SSE reader, key lookup, image loading |
-| `provider/anthropic.rs` | 590 | Messages API: wire format, thinking, cache breakpoints, system notes; `Assembly` builds a reply from stream events |
-| `provider/chat.rs` | 540 | Chat Completions: wire format, reasoning passthrough, effort fields per vendor; `Assembly` for stream chunks |
-| `tool.rs` | 270 | bash spec, argument checks, process-group execution (`BashRun`), timeout, output capture, `kill_running` |
-| `permissions.rs` | 280 | command classification (auto/ask/yolo), segment parsing, remembered prefixes |
-| `sandbox.rs` | 155 | Seatbelt profile / bubblewrap argv for workspace-write and read-only |
-| `hooks.rs` | 110 | user lifecycle hooks (`pre_bash` can block) |
-| `session.rs` | 350 | session directory, typed meta fields (`Meta`), journal, transcript save/load, edit detection, lock |
-| `compaction.rs` | 270 | cut-point selection, summary prompt, token estimate, overflow detection |
-| `context.rs` | 210 | first-message context block: environment, instructions, skills, MCP, subagents; context windows |
-| `snapshots.rs` | 175 | private git repo per folder; checkpoint, diff, restore |
-| `trace.rs` | 40 | request/response records under `~/.flash/trace/` |
-| `meter.rs` | 180 | price table, cost, number formatting |
-| `mcp.rs` | 420 | MCP client (stdio, HTTP), `flash mcp` |
-| `commands.rs` | 490 | sessions, trace, stats, models, doctor, check, gc, update, export |
-| `repl.rs` | 600 | chat: start-up, both input loops, context view, rewind, goal, subtasks, diffs, `!command` |
-| `repl/slash.rs` | 940 | the slash-command registry (`COMMANDS`: name, aliases, group, help, arguments, handler) and one handler each |
-| `repl/turn.rs` | 310 | one turn from the chat: worker thread, `Watch`, and a `TurnView` per interface (classic keys, interface events) |
-| `repl/complete.rs` | 140 | Tab completion and the input menu, read from the registry |
-| `repl/mentions.rs` | 135 | `@path` mentions, image detection, clipboard, path helpers |
-| `repl/viewer.rs` | 125 | inside a helper agent's session: replay and follow its journal |
-| `tui/mod.rs` | 350 | the interface's screen: the one shared `Pane` behind `screen()` (poison-safe), start/stop, printing above the live area, setters, `choose` |
-| `tui/render.rs` | 310 | pure functions from pane state and width to lines: activity rows, approval box, menu, input box, footer; banner |
-| `tui/editor.rs` | 295 | the input box: keys, paste, history, menu and subagent-row selection |
-| `tui/style.rs` | 135 | colours, display width, `fit` (never wider than asked), short forms of numbers and times |
-| `keys.rs` | 100 | non-canonical terminal mode, key decoding, restore |
-| `render.rs` | 225 | streaming Markdown to ANSI |
-| `ui.rs` | 320 | `Event` enum, `Display` (terminal output, theme, sink for other front ends) |
-| `acp.rs` | 310 | Agent Client Protocol server: one `Server` method per JSON-RPC method |
-| `web.rs`, `web.html` | 210 + 90 | local HTTP server and page |
-| `config.rs` | 160 | defaults, merge, typed accessors, user settings writer |
+| File | Responsibility |
+|---|---|
+| `main.rs` | the binary: argument parsing (a `Parsed` value, no exits inside), session choice, subcommand dispatch, `-p`, Ctrl+C |
+| `lib.rs` | the module tree and its layering |
+| `app.rs` | the application layer every front end shares: `open_session(Launch)`, `submit`, `add_context`, config precedence |
+| `subagent.rs` | `flash sub`: inherited settings, read-only restriction, heartbeat file, report to the parent |
+| `agent/mod.rs` | the `Agent`: its transcript, notes, inbox, edits adopted from disk, rewind, resume, finish |
+| `agent/turn.rs` | the loop (`run_turn` and its phases), error recovery, progress reminders |
+| `agent/model.rs` | one model call with retries (carrying out `retry::decide`), accounting, side questions |
+| `agent/bash.rs` | one bash call: permission gate, hooks, sandboxed run, journal |
+| `agent/compact.rs` | compaction driver |
+| `agent/usage.rs` | status line, interface footer stats, subagent cost roll-up |
+| `agent/outcome.rs` | `Status` (names, exit codes), `Outcome`, `Interrupted`, `Fail` |
+| `retry.rs` | `ModelError` and the retry policy as a pure function (`decide`), with its waits |
+| `provider/mod.rs` | `Provider` trait, `Request`/`Reply`/`Usage`, HTTP POST + SSE reader, key lookup, image loading |
+| `provider/anthropic.rs` | Messages API: wire format, thinking, cache breakpoints, system notes; `Assembly` builds a reply from stream events |
+| `provider/chat.rs` | Chat Completions: wire format, reasoning passthrough, effort fields per vendor; `Assembly` for stream chunks |
+| `tool.rs` | bash spec, argument checks, process-group execution (`BashRun`), timeout, output capture, `kill_running` |
+| `permissions.rs` | command classification (auto/ask/yolo), segment parsing, remembered prefixes |
+| `sandbox.rs` | Seatbelt profile / bubblewrap argv for workspace-write and read-only |
+| `hooks.rs` | user lifecycle hooks (`pre_bash` can block) |
+| `session.rs` | session directory, typed meta fields (`Meta`), journal, transcript save/load, edit detection, lock |
+| `compaction.rs` | cut-point selection, summary prompt, token estimate, overflow detection |
+| `context.rs` | first-message context block: environment, instructions, skills, MCP, subagents; context windows |
+| `snapshots.rs` | private git repo per folder; checkpoint, diff, restore |
+| `trace.rs` | request/response records under `~/.flash/trace/` |
+| `meter.rs` | price table, cost, number formatting |
+| `mcp.rs` | MCP client (stdio, HTTP), `flash mcp` |
+| `commands.rs` | sessions, trace, stats, models, doctor, check, gc, update, export |
+| `repl.rs` | chat: start-up, both input loops, context view, rewind, goal, subtasks, diffs, `!command` |
+| `repl/slash.rs` | the slash-command registry (`COMMANDS`: name, aliases, group, help, arguments, handler) and one handler each |
+| `repl/turn.rs` | one turn from the chat: worker thread, `Watch`, and a `TurnView` per interface (classic keys, interface events) |
+| `repl/complete.rs` | Tab completion and the input menu, read from the registry |
+| `repl/mentions.rs` | `@path` mentions, image detection, clipboard, path helpers |
+| `repl/viewer.rs` | inside a helper agent's session: replay and follow its journal |
+| `tui/mod.rs` | the interface's screen: the one shared `Pane` behind `screen()` (poison-safe), start/stop, printing above the live area, setters, `choose` |
+| `tui/render.rs` | pure functions from pane state and width to lines: activity rows, approval box, menu, input box, footer; banner |
+| `tui/editor.rs` | the input box: keys, paste, history, menu and subagent-row selection |
+| `tui/style.rs` | colours, display width, `fit` (never wider than asked), short forms of numbers and times |
+| `keys.rs` | non-canonical terminal mode, key decoding, restore |
+| `render.rs` | streaming Markdown to ANSI |
+| `ui.rs` | `Event` enum, `Display` (terminal output, theme, sink for other front ends) |
+| `acp.rs` | Agent Client Protocol server: one `Server` method per JSON-RPC method |
+| `web.rs`, `web.html` | local HTTP server and page |
+| `config.rs` | defaults, merge, typed accessors, user settings writer |
 
 Dependencies: `ureq` (blocking HTTP, rustls), `serde_json` (with `preserve_order`), `regex`, `sha2`, `libc`, `ctrlc`,
-`rustyline`, `tiny_http`, `anyhow`.
+`rustyline`, `crossterm`, `unicode-width`, `tiny_http`, `anyhow`.
 
 ## 4. The turn loop
 
@@ -376,7 +376,7 @@ All front ends share `app::open_session` and `app::submit`, and receive `ui::Eve
 `Text`, `Thinking`, `Turn`, `ToolStart`, `ToolEnd`, `Status`, `Retry`, `Edit`, `Info`.
 `Display` prints them on a terminal and forwards them to an optional sink.
 
-**Interface** (`tui.rs`, the default chat). The terminal stays in normal scrolling mode; a live area of a few lines is
+**Interface** (`tui/`, the default chat). The terminal stays in normal scrolling mode; a live area of a few lines is
 kept under the conversation. `print_above` lifts it (move up, clear to the end), prints complete lines, and draws it
 again, so output lands in the terminal's own scrollback. The area holds queued messages, one row per running
 subagent (read from `<session>/.state/running/*.json`, which each `flash sub` refreshes every second with its turn and
@@ -445,7 +445,7 @@ the terminal and exits immediately.
 Precedence, lowest to highest: built-in defaults (`config::defaults`) → `~/.flash/config.json` (minus user-only keys:
 `hooks`, `mcp_servers`, `projects`, `theme`, `vim`, `show_thinking`) → the session's `config.json` → command-line
 flags. The merged result is written back to the session's `config.json`, so a resumed session keeps its settings.
-User-only keys are read directly from `~/.flash/config.json` where they are used. The full key list is in the README.
+User-only keys are read directly from `~/.flash/config.json` where they are used. The full key list is in [REFERENCE.md](REFERENCE.md#configuration).
 
 ## 16. Testing
 
