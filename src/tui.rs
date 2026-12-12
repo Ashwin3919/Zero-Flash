@@ -486,7 +486,8 @@ fn render(p: &Pane) -> (Vec<String>, usize, usize) {
         let sel = i == p.popup_sel;
         let mark = if sel { format!("{}›{RESET}", accent()) } else { " ".into() };
         let n = if sel { format!("{}{BOLD}{name}{RESET}", accent()) } else { name.clone() };
-        lines.push(fit(&format!("  {mark} {n:<0}{}  {}{RESET}", " ".repeat(14usize.saturating_sub(width(name))), format!("{}{about}", dim())), w - 1));
+        let pad = " ".repeat(14usize.saturating_sub(width(name)));
+        lines.push(fit(&format!("  {mark} {n:<0}{pad}  {}{about}{RESET}", dim()), w - 1));
     }
 
     // the input box
@@ -652,11 +653,14 @@ pub struct Editor {
     hist_pos: Option<usize>,
     draft: Vec<char>,
     last_ctrl_c: Option<Instant>,
-    pub complete: Box<dyn Fn(&str) -> Vec<(String, String)> + Send>,
+    pub complete: Completer,
 }
 
+/// Suggests (completion, description) pairs for the text before the cursor.
+pub type Completer = Box<dyn Fn(&str) -> Vec<(String, String)> + Send>;
+
 impl Editor {
-    pub fn new(history: Vec<String>, complete: Box<dyn Fn(&str) -> Vec<(String, String)> + Send>) -> Editor {
+    pub fn new(history: Vec<String>, complete: Completer) -> Editor {
         Editor { history, hist_pos: None, draft: vec![], last_ctrl_c: None, complete }
     }
 
@@ -693,6 +697,89 @@ impl Editor {
     }
 
     /// Handle one event; `working`: a turn runs (Enter queues, Esc interrupts).
+    /// Ctrl+C: stop a running turn; else clear the input; twice on an empty input: quit.
+    fn ctrl_c(&mut self, p: &mut Pane, working: bool) -> Input {
+        if working {
+            return Input::Interrupt;
+        }
+        if !p.input.is_empty() {
+            p.input.clear();
+            p.cursor = 0;
+        } else if self.last_ctrl_c.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return Input::Quit;
+        } else {
+            self.last_ctrl_c = Some(Instant::now());
+            p.hint = Some(("press Ctrl+C again to quit".into(), Instant::now()));
+        }
+        Input::None
+    }
+
+    /// Enter: send the message (a selected /command completes first); a trailing backslash continues it instead.
+    fn enter(&mut self, p: &mut Pane, working: bool) -> Input {
+        if !p.popup.is_empty() && p.input.first() == Some(&'/') && !p.input.contains(&' ') {
+            let choice = p.popup[p.popup_sel].0.clone();
+            p.input = choice.chars().collect();
+        }
+        let text: String = p.input.iter().collect();
+        if text.ends_with('\\') && !working {
+            p.input.pop();
+            p.input.push('\n');
+            p.cursor = p.input.len();
+            return Input::None;
+        }
+        if text.trim().is_empty() {
+            return Input::None;
+        }
+        if self.history.last() != Some(&text) {
+            self.history.push(text.clone());
+        }
+        self.hist_pos = None;
+        p.input.clear();
+        p.cursor = 0;
+        p.popup.clear();
+        Input::Submit(text)
+    }
+
+    /// Up: the line above in a multi-line message, else the previous message in the history.
+    fn up(&mut self, p: &mut Pane) {
+        let ls = line_start(&p.input, p.cursor);
+        if ls > 0 {
+            p.cursor = ls - 1; // the line above (its end)
+            return;
+        }
+        if self.history.is_empty() {
+            return;
+        }
+        let pos = match self.hist_pos {
+            None => {
+                self.draft = p.input.clone();
+                self.history.len() - 1
+            }
+            Some(i) => i.saturating_sub(1),
+        };
+        self.hist_pos = Some(pos);
+        p.input = self.history[pos].chars().collect();
+        p.cursor = p.input.len();
+    }
+
+    /// Down: the line below, else the next message in the history, and past the newest the unsent draft.
+    fn down(&mut self, p: &mut Pane) {
+        let le = line_end(&p.input, p.cursor);
+        if le < p.input.len() {
+            p.cursor = line_end(&p.input, le + 1);
+            return;
+        }
+        let Some(i) = self.hist_pos else { return };
+        if i + 1 < self.history.len() {
+            self.hist_pos = Some(i + 1);
+            p.input = self.history[i + 1].chars().collect();
+        } else {
+            self.hist_pos = None;
+            p.input = std::mem::take(&mut self.draft);
+        }
+        p.cursor = p.input.len();
+    }
+
     pub fn handle(&mut self, ev: Event, working: bool) -> Input {
         let mut result = Input::None;
         let mut g = SCREEN.lock().unwrap();
@@ -710,19 +797,7 @@ impl Editor {
                 let alt = modifiers.contains(KeyModifiers::ALT);
                 let shift = modifiers.contains(KeyModifiers::SHIFT);
                 match code {
-                    KeyCode::Char('c') if ctrl => {
-                        if working {
-                            result = Input::Interrupt;
-                        } else if !p.input.is_empty() {
-                            p.input.clear();
-                            p.cursor = 0;
-                        } else if self.last_ctrl_c.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false) {
-                            result = Input::Quit;
-                        } else {
-                            self.last_ctrl_c = Some(Instant::now());
-                            p.hint = Some(("press Ctrl+C again to quit".into(), Instant::now()));
-                        }
-                    }
+                    KeyCode::Char('c') if ctrl => result = self.ctrl_c(p, working),
                     KeyCode::Char('d') if ctrl && p.input.is_empty() && !working => result = Input::Quit,
                     KeyCode::Char('j') if ctrl => {
                         p.input.insert(p.cursor, '\n');
@@ -740,13 +815,7 @@ impl Editor {
                         p.input.drain(p.cursor..e);
                     }
                     KeyCode::Char('w') if ctrl => {
-                        let mut s = p.cursor;
-                        while s > 0 && p.input[s - 1] == ' ' {
-                            s -= 1;
-                        }
-                        while s > 0 && p.input[s - 1] != ' ' && p.input[s - 1] != '\n' {
-                            s -= 1;
-                        }
+                        let s = word_start(&p.input, p.cursor);
                         p.input.drain(s..p.cursor);
                         p.cursor = s;
                     }
@@ -784,29 +853,7 @@ impl Editor {
                         p.sub_sel = match p.sub_sel { Some(0) | None => None, Some(i) => Some(i - 1) };
                     }
                     KeyCode::Esc if p.sub_sel.is_some() => p.sub_sel = None,
-                    KeyCode::Enter => {
-                        // a selected /command completes before it is sent
-                        if !p.popup.is_empty() && p.input.first() == Some(&'/') && !p.input.contains(&' ') {
-                            let choice = p.popup[p.popup_sel].0.clone();
-                            p.input = choice.chars().collect();
-                        }
-                        let text: String = p.input.iter().collect();
-                        // a trailing backslash continues the message on a new line
-                        if text.ends_with('\\') && !working {
-                            p.input.pop();
-                            p.input.push('\n');
-                            p.cursor = p.input.len();
-                        } else if !text.trim().is_empty() {
-                            if self.history.last() != Some(&text) {
-                                self.history.push(text.clone());
-                            }
-                            self.hist_pos = None;
-                            p.input.clear();
-                            p.cursor = 0;
-                            p.popup.clear();
-                            result = Input::Submit(text);
-                        }
-                    }
+                    KeyCode::Enter => result = self.enter(p, working),
                     KeyCode::Tab => {
                         if p.popup.is_empty() {
                             self.refresh_popup(p);
@@ -836,39 +883,8 @@ impl Editor {
                     KeyCode::End => p.cursor = line_end(&p.input, p.cursor),
                     KeyCode::Up if !p.popup.is_empty() => p.popup_sel = p.popup_sel.saturating_sub(1),
                     KeyCode::Down if !p.popup.is_empty() => p.popup_sel = (p.popup_sel + 1).min(p.popup.len() - 1),
-                    KeyCode::Up => {
-                        let ls = line_start(&p.input, p.cursor);
-                        if ls > 0 {
-                            p.cursor = ls - 1; // the line above (its end)
-                        } else if !self.history.is_empty() {
-                            let pos = match self.hist_pos {
-                                None => {
-                                    self.draft = p.input.clone();
-                                    self.history.len() - 1
-                                }
-                                Some(0) => 0,
-                                Some(i) => i - 1,
-                            };
-                            self.hist_pos = Some(pos);
-                            p.input = self.history[pos].chars().collect();
-                            p.cursor = p.input.len();
-                        }
-                    }
-                    KeyCode::Down => {
-                        let le = line_end(&p.input, p.cursor);
-                        if le < p.input.len() {
-                            p.cursor = line_end(&p.input, le + 1);
-                        } else if let Some(i) = self.hist_pos {
-                            if i + 1 < self.history.len() {
-                                self.hist_pos = Some(i + 1);
-                                p.input = self.history[i + 1].chars().collect();
-                            } else {
-                                self.hist_pos = None;
-                                p.input = std::mem::take(&mut self.draft);
-                            }
-                            p.cursor = p.input.len();
-                        }
-                    }
+                    KeyCode::Up => self.up(p),
+                    KeyCode::Down => self.down(p),
                     KeyCode::Esc => {
                         if !p.popup.is_empty() {
                             p.popup.clear();
@@ -889,6 +905,18 @@ impl Editor {
         redraw();
         result
     }
+}
+
+/// Where Ctrl+W deletes back to: the start of the word before the cursor (and the spaces after it).
+fn word_start(input: &[char], cursor: usize) -> usize {
+    let mut s = cursor;
+    while s > 0 && input[s - 1] == ' ' {
+        s -= 1;
+    }
+    while s > 0 && input[s - 1] != ' ' && input[s - 1] != '\n' {
+        s -= 1;
+    }
+    s
 }
 
 fn line_start(input: &[char], cursor: usize) -> usize {

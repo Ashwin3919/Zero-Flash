@@ -12,6 +12,14 @@ use std::time::{Duration, Instant};
 /// Process group of the running command, so Ctrl+C can kill it from the signal handler thread.
 pub static RUNNING_PGID: AtomicI32 = AtomicI32::new(0);
 
+/// Kill the running command's whole process group, if one is running.
+pub fn kill_running() {
+    let pg = RUNNING_PGID.load(Ordering::SeqCst);
+    if pg > 0 {
+        unsafe { libc::killpg(pg, libc::SIGKILL) };
+    }
+}
+
 pub fn spec(user: &str) -> Value {
     json!({
         "type": "function",
@@ -104,16 +112,19 @@ pub enum BashError {
     Io(std::io::Error),
 }
 
-pub fn run_bash(
-    args: &Value,
-    default_timeout: u64,
-    workdir: &Path,
-    outfile: &Path,
-    session_dir: &Path,
-    max_chars: usize,
-    cancel: &AtomicBool,
-    sandbox: &crate::sandbox::Sandbox,
-) -> Result<BashOutcome, BashError> {
+/// Where and how one bash call runs: everything except the model's arguments.
+pub struct BashRun<'a> {
+    pub default_timeout: u64,
+    pub workdir: &'a Path,
+    pub outfile: &'a Path,
+    pub session_dir: &'a Path,
+    pub max_chars: usize,
+    pub cancel: &'a AtomicBool,
+    pub sandbox: &'a crate::sandbox::Sandbox,
+}
+
+pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
+    let BashRun { default_timeout, workdir, outfile, session_dir, max_chars, cancel, sandbox } = *run;
     let cmd = args.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string();
     let timeout = match args.get("timeout_s").filter(|t| !t.is_null()) {
         None => default_timeout as i64,

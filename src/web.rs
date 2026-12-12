@@ -1,9 +1,10 @@
 //! `flash web`: the chat in a browser page, served to this machine only (127.0.0.1) and guarded by a random token
 //! in the URL. One session; the page streams events over server-sent events.
 
+use crate::session::Meta;
 use crate::agent::Agent;
 use crate::ui::{Display, Event};
-use crate::{start_session_with, submit};
+use crate::app::{self, submit, Launch};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::io::{Read, Write};
@@ -34,18 +35,18 @@ fn broadcast(history: &Arc<Mutex<Vec<Value>>>, subs: &Arc<Mutex<Vec<Sender<Strin
 }
 
 fn info_of(a: &Agent) -> Value {
-    json!({"session": a.s.dir.file_name().unwrap().to_string_lossy(), "model": a.cfg.model(), "workdir": a.cfg.workdir().display().to_string(),
-           "status": a.status_line().get(10..).unwrap_or(""), "title": crate::commands::title(&a.s.dir)})
+    json!({"session": a.session.dir.file_name().unwrap().to_string_lossy(), "model": a.cfg.model(), "workdir": a.cfg.workdir().display().to_string(),
+           "status": a.status_line().get(10..).unwrap_or(""), "title": crate::commands::title(&a.session.dir)})
 }
 
 fn open_agent(sh: &Shared, dir: &std::path::Path, resuming: bool) -> Result<()> {
     let (h, s) = (sh.history.clone(), sh.subs.clone());
     let ui = Display::headless(Box::new(move |e: &Event| broadcast(&h, &s, e.to_json())));
-    let mut agent = start_session_with(dir, resuming, &sh.overrides, true, ui, sh.cancel.clone())?;
+    let mut agent = app::open_session(&Launch { dir, resuming, overrides: &sh.overrides, interactive: true }, ui, sh.cancel.clone())?;
     // approvals: an event to the page, the answer from POST /api/approve
     let (h, s, asks, cancel) = (sh.history.clone(), sh.subs.clone(), sh.asks.clone(), sh.cancel.clone());
     let mut n = 0u64;
-    agent.approver = Some(Box::new(move |cmd: &str, why: &str| {
+    agent.set_approver(Some(Box::new(move |cmd: &str, why: &str| {
         use crate::permissions::Approval;
         n += 1;
         let (tx, rx) = channel();
@@ -61,9 +62,9 @@ fn open_agent(sh: &Shared, dir: &std::path::Path, resuming: bool) -> Result<()> 
         asks.lock().unwrap().remove(&n);
         broadcast(&h, &s, json!({"type": "permission_answered", "id": n, "answer": answer}));
         match answer.as_str() { "allow" => Approval::Allow, "always" => Approval::AllowAlways, _ => Approval::Deny }
-    }));
+    })));
     let mut hist = vec![];
-    for (role, text) in crate::commands::conversation(&agent.items) {
+    for (role, text) in crate::commands::conversation(agent.items()) {
         hist.push(json!({"type": "history", "role": role, "text": text}));
     }
     *sh.history.lock().unwrap() = hist;
@@ -158,15 +159,15 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, port: u1
                     let done = match submit(agent, &text, &images) {
                         Err(e) => json!({"type": "done", "status": "error", "summary": e.to_string()}),
                         Ok(()) => match agent.run_turn() {
-                            Ok(o) => json!({"type": "done", "status": o.status, "summary": o.summary}),
-                            Err(()) => {
+                            Ok(o) => json!({"type": "done", "status": o.status.as_str(), "summary": o.summary}),
+                            Err(crate::agent::Interrupted) => {
                                 let _ = agent.interrupted();
-                                json!({"type": "done", "status": "interrupted", "summary": ""})
+                                json!({"type": "done", "status": crate::agent::Status::Interrupted.as_str(), "summary": ""})
                             }
                         },
                     };
-                    agent.s.set("status", json!("idle"));
-                    let _ = agent.s.save_meta();
+                    agent.session.set(Meta::Status, json!("idle"));
+                    let _ = agent.session.save_meta();
                     *sh2.info.lock().unwrap() = info_of(agent);
                     drop(guard);
                     sh2.busy.store(false, Ordering::SeqCst);
@@ -185,10 +186,7 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, port: u1
             }
             (Method::Post, "/api/stop") => {
                 sh.cancel.store(true, Ordering::SeqCst);
-                let pg = crate::tool::RUNNING_PGID.load(Ordering::SeqCst);
-                if pg > 0 {
-                    unsafe { libc::killpg(pg, libc::SIGKILL) };
-                }
+                crate::tool::kill_running();
                 let _ = req.respond(json_resp(json!({"ok": true})));
             }
             (Method::Post, "/api/new") => {

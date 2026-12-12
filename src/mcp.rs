@@ -351,7 +351,7 @@ pub fn cmd(args: &[String]) -> Result<i32> {
                     other => bail!("unexpected {other:?}; put the server's command after `--`"),
                 }
             }
-            if url.is_some() == !argv.is_empty() {
+            if url.is_some() != argv.is_empty() {
                 bail!("give either --url URL or, after `--`, the command that starts the server");
             }
             let spec = match url {

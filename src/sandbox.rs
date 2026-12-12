@@ -134,8 +134,8 @@ mod tests {
         let base = std::env::temp_dir().join(format!("flash-sbx-{}", std::process::id()));
         let work = base.join("work");
         std::fs::create_dir_all(&work).unwrap();
-        let mut cfg = Config(crate::config::defaults());
-        cfg.0.insert("sandbox".into(), serde_json::json!("workspace-write"));
+        let mut cfg = Config::default();
+        cfg.set("sandbox", serde_json::json!("workspace-write"));
         // writable: work and the session; the home directory is not
         let home = PathBuf::from(std::env::var("HOME").unwrap());
         let sb = Sandbox::from_config(&cfg, &work, &base.join("sess"), false);

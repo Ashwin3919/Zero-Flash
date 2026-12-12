@@ -1,0 +1,140 @@
+//! The application layer every front end shares (chat, `-p`, ACP, web, `flash sub`): open a session and build its
+//! agent, and put the person's messages into it. Front ends call these; they never assemble an agent themselves.
+
+use crate::agent::Agent;
+use crate::config::{flash_home, read_object, Config};
+use crate::session::{self, Meta};
+use crate::{context, hooks, snapshots, ui};
+use anyhow::{Context, Result};
+use serde_json::{json, Map, Value};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+const PROMPT: &str = include_str!("prompt.md");
+
+/// Added to the prompt in an interactive session, as Freehand does.
+const INTERACTIVE: &str = "\n\nThis is an interactive session with a person. A reply without a tool call ends your turn \
+and is shown to them; their next message continues the session.";
+
+/// Keys of ~/.flash/config.json that describe the person, not a session: never copied into one.
+const PERSONAL_KEYS: &[&str] = &["hooks", "mcp_servers", "theme", "vim", "show_thinking", "projects"];
+
+/// Which session to open and how.
+pub struct Launch<'a> {
+    pub dir: &'a Path,
+    /// Continue the session saved in `dir` (its own config.json only) instead of starting one.
+    pub resuming: bool,
+    /// Command-line settings: they win over every file.
+    pub overrides: &'a Map<String, Value>,
+    /// A person is there to answer: the interactive prompt, and progress updates unless turned off.
+    pub interactive: bool,
+}
+
+/// Open (or create) a session directory and build its agent.
+pub fn open_session(launch: &Launch, ui: ui::Display, cancel: Arc<AtomicBool>) -> Result<Agent> {
+    std::fs::create_dir_all(launch.dir)?;
+    let mut s = session::Session::open(launch.dir)?;
+    s.lock()?;
+    let cfg = session_config(&s.dir, launch)?;
+    session::write_json(&s.dir.join("config.json"), &cfg.to_json())?;
+    let prompt = session_prompt(&s.dir, launch.interactive)?;
+    let workdir = cfg.workdir();
+    let mut agent = Agent::new(s, cfg, &prompt, cancel, ui)?;
+    if launch.resuming {
+        agent.resume()?;
+    } else {
+        agent.session.log(&format!(
+            "start: model={} provider={} effort={}",
+            agent.cfg.model(),
+            agent.provider_name(),
+            agent.cfg.str("reasoning_effort").unwrap_or_default()
+        ));
+        hooks::run(
+            "on_session_start",
+            json!({"session": agent.session.dir.display().to_string(), "cwd": workdir.display().to_string(), "model": agent.cfg.model()}),
+            &workdir,
+            false,
+        );
+    }
+    Ok(agent)
+}
+
+/// Settings: defaults < ~/.flash/config.json (new sessions only) < the session's config.json < flags.
+fn session_config(dir: &Path, launch: &Launch) -> Result<Config> {
+    let mut cfg = Config::default();
+    if !launch.resuming {
+        let mut user = read_object(&flash_home().join("config.json")).context("~/.flash/config.json")?;
+        for k in PERSONAL_KEYS {
+            user.remove(*k);
+        }
+        cfg.merge(&user);
+        // interactive sessions get progress updates unless the person turned them off, as in Freehand
+        if launch.interactive && cfg.get("progress_updates").is_none() {
+            cfg.set("progress_updates", json!(true));
+        }
+    }
+    cfg.merge(&read_object(&dir.join("config.json")).context("the session's config.json")?);
+    cfg.merge(launch.overrides);
+    if cfg.str("workdir").is_none() {
+        cfg.set("workdir", json!(std::env::current_dir()?.display().to_string()));
+    }
+    Ok(cfg)
+}
+
+/// The session's prompt.md (written from the built-in one on first use), plus the interactive note.
+fn session_prompt(dir: &Path, interactive: bool) -> Result<String> {
+    let path = dir.join("prompt.md");
+    if !path.exists() {
+        std::fs::write(&path, PROMPT)?;
+    }
+    let mut prompt = std::fs::read_to_string(&path)?;
+    if interactive {
+        prompt.push_str(INTERACTIVE);
+    }
+    Ok(prompt)
+}
+
+/// The person's message: a snapshot of the files first (for /undo), the context block in front of a session's
+/// first message, images attached, then saved so the session holds it even if the turn is stopped.
+pub fn submit(agent: &mut Agent, text: &str, images: &[(String, String)]) -> Result<()> {
+    agent.adopt_edits("between turns");
+    if agent.cfg.bool("snapshots", true) {
+        if let Err(e) = snapshots::Snapshots::open(&agent.cfg.workdir(), &agent.session.dir).and_then(|s| s.checkpoint(text)) {
+            agent.session.journal("snapshot_failed", json!({"error": e.to_string()}));
+        }
+    }
+    let first = agent.items().is_empty();
+    if first && !agent.session.dir.join("task.md").exists() {
+        std::fs::write(agent.session.dir.join("task.md"), text)?;
+    }
+    let full = with_context_block(agent, text);
+    let m = agent.user_message_with_images(&full, images);
+    agent.push_item(m);
+    agent.session.journal("user", json!({"text": text, "images": images.len()}));
+    agent.session.set(Meta::Status, json!("running"));
+    agent.save()
+}
+
+/// Something the person shares without asking for a turn (`!command` output): added to the context.
+pub fn add_context(agent: &mut Agent, text: &str) -> Result<()> {
+    agent.adopt_edits("between turns");
+    let full = with_context_block(agent, text);
+    let m = agent.user_message(&full);
+    agent.push_item(m);
+    agent.session.journal("user", json!({"text": text, "context_only": true}));
+    agent.save()
+}
+
+/// The first message of a session carries the environment block in front of it.
+fn with_context_block(agent: &Agent, text: &str) -> String {
+    if agent.items().is_empty() {
+        context::block(&agent.cfg.workdir(), &agent.cfg) + text
+    } else {
+        text.to_string()
+    }
+}
+
+pub fn cost_text(agent: &Agent) -> String {
+    if agent.cost_known() { format!("${:.2}", agent.session.f(Meta::CostUsd)) } else { "cost unknown".into() }
+}

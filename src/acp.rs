@@ -1,9 +1,10 @@
 //! `flash acp`: an Agent Client Protocol (v1) agent over newline-delimited JSON-RPC on stdio, for editors (Zed and
 //! others). Same loop and tools; the editor gets the model's text, reasoning and each bash call as session updates.
 
-use crate::agent::Agent;
+use crate::session::Meta;
+use crate::agent::{Agent, Interrupted, Status};
 use crate::ui::{Display, Event};
-use crate::{start_session_with, submit};
+use crate::app::{self, submit, Launch};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -94,157 +95,193 @@ fn approver(out: Out, pending: Pending, sid: String, cancel: Arc<AtomicBool>) ->
     })
 }
 
+/// A JSON-RPC answer: a result or an error object.
+type Answer = std::result::Result<Value, Value>;
+
+/// The agent side of one ACP connection.
+struct Server {
+    out: Out,
+    /// Our own requests (permissions) waiting for the editor's answer, by request id.
+    pending: Pending,
+    sessions: HashMap<String, Arc<Conv>>,
+    overrides: Map<String, Value>,
+    initialized: bool,
+}
+
 pub fn run(overrides: Map<String, Value>) -> Result<i32> {
-    let out: Out = Arc::new(Mutex::new(std::io::stdout()));
-    let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-    let mut sessions: HashMap<String, Arc<Conv>> = HashMap::new();
-    let mut initialized = false;
-    let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
+    let mut server = Server {
+        out: Arc::new(Mutex::new(std::io::stdout())),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        sessions: HashMap::new(),
+        overrides,
+        initialized: false,
+    };
+    for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let msg: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => {
-                write(&out, json!({"jsonrpc": "2.0", "id": null, "error": err(-32700, "Parse error")}));
-                continue;
-            }
-        };
-        // an answer to one of our requests (a permission)
-        if msg.get("method").is_none() {
-            if let Some(id) = msg["id"].as_str() {
-                if let Some(tx) = pending.lock().unwrap().get(id) {
-                    let _ = tx.send(msg.get("result").cloned().unwrap_or(json!({})));
-                }
-            }
-            continue;
-        }
-        let method = msg["method"].as_str().unwrap_or("").to_string();
-        let id = msg.get("id").cloned();
-        let params = msg.get("params").cloned().unwrap_or(json!({}));
-        let reply = |r: std::result::Result<Value, Value>| {
-            if let Some(id) = &id {
-                let m = match r {
-                    Ok(res) => json!({"jsonrpc": "2.0", "id": id, "result": res}),
-                    Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
-                };
-                write(&out, m);
-            }
-        };
-        match method.as_str() {
-            "initialize" => {
-                initialized = true;
-                reply(Ok(json!({"protocolVersion": 1, "agentInfo": {"name": "flash", "version": env!("CARGO_PKG_VERSION")},
-                    "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true, "embeddedContext": true},
-                                          "mcpCapabilities": {"http": false, "sse": false}}, "authMethods": []})));
-            }
-            _ if !initialized => reply(Err(err(-32600, "Initialize the connection first."))),
-            "session/new" | "session/load" => {
-                let cwd = PathBuf::from(params["cwd"].as_str().unwrap_or(""));
-                if !cwd.is_absolute() || !cwd.is_dir() {
-                    reply(Err(err(-32602, "cwd must be an existing absolute directory.")));
-                    continue;
-                }
-                let load = method == "session/load";
-                let (dir, sid) = if load {
-                    let sid = params["sessionId"].as_str().unwrap_or("").to_string();
-                    match crate::commands::find_session(&sid) {
-                        Ok(d) if crate::commands::workdir_of(&d) == std::fs::canonicalize(&cwd).unwrap_or(cwd.clone()).display().to_string() => (d, sid),
-                        Ok(_) => { reply(Err(err(-32602, "cwd does not match the saved session directory."))); continue; }
-                        Err(_) => { reply(Err(err(-32602, "Session not found."))); continue; }
-                    }
-                } else {
-                    let sid = crate::session::new_session_id();
-                    (crate::commands::sessions_dir().join(&sid), sid)
-                };
-                if let Some(old) = sessions.get(&sid) {
-                    if old.busy.load(Ordering::SeqCst) {
-                        reply(Err(err(-32000, "Cannot load a session while a prompt is running.")));
-                        continue;
-                    }
-                }
-                let mut ov = overrides.clone();
-                ov.insert("workdir".into(), json!(std::fs::canonicalize(&cwd)?.display().to_string()));
-                let cancel = Arc::new(AtomicBool::new(false));
-                let ui = Display::headless(sink(out.clone(), sid.clone()));
-                match start_session_with(&dir, load, &ov, true, ui, cancel.clone()) {
-                    Ok(mut agent) => {
-                        agent.approver = Some(approver(out.clone(), pending.clone(), sid.clone(), cancel.clone()));
-                        if load {
-                            for (role, text) in crate::commands::conversation(&agent.items) {
-                                let kind = match role.as_str() { "user" => "user_message_chunk", "assistant" => "agent_message_chunk", _ => continue };
-                                update(&out, &sid, json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
-                            }
-                        }
-                        sessions.insert(sid.clone(), Arc::new(Conv { agent: Mutex::new(agent), cancel, busy: AtomicBool::new(false) }));
-                        reply(Ok(if load { json!({}) } else { json!({"sessionId": sid}) }));
-                    }
-                    Err(e) => reply(Err(err(-32000, &format!("could not open the session: {e}")))),
-                }
-            }
-            "session/cancel" => {
-                if let Some(c) = sessions.get(params["sessionId"].as_str().unwrap_or("")) {
-                    c.cancel.store(true, Ordering::SeqCst);
-                    let pg = crate::tool::RUNNING_PGID.load(Ordering::SeqCst);
-                    if pg > 0 && c.busy.load(Ordering::SeqCst) {
-                        unsafe { libc::killpg(pg, libc::SIGKILL) };
-                    }
-                }
-                reply(Ok(json!({})));
-            }
-            "session/prompt" => {
-                let sid = params["sessionId"].as_str().unwrap_or("").to_string();
-                let Some(conv) = sessions.get(&sid).cloned() else {
-                    reply(Err(err(-32602, "Unknown sessionId; create or load the session first.")));
-                    continue;
-                };
-                if conv.busy.swap(true, Ordering::SeqCst) {
-                    reply(Err(err(-32000, "A prompt is already running in this session.")));
-                    continue;
-                }
-                let (text, images) = prompt_parts(&params["prompt"]);
-                let out2 = out.clone();
-                let id2 = id.clone();
-                std::thread::spawn(move || {
-                    conv.cancel.store(false, Ordering::SeqCst);
-                    let mut agent = conv.agent.lock().unwrap();
-                    let result = submit(&mut agent, &text, &images).map_err(|e| e.to_string()).map(|_| agent.run_turn());
-                    let stop = match result {
-                        Ok(Ok(o)) => {
-                            if o.status != "done" {
-                                update(&out2, &sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("\n[{}: {}]", o.status, o.summary)}}));
-                            }
-                            match o.status { "stopped_max_turns" | "stopped_max_cost" => "max_turn_requests", "stopped_refusal" => "refusal", _ => "end_turn" }
-                        }
-                        Ok(Err(())) => {
-                            let _ = agent.interrupted();
-                            "cancelled"
-                        }
-                        Err(e) => {
-                            update(&out2, &sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("[error: {e}]")}}));
-                            "end_turn"
-                        }
-                    };
-                    let mut a = agent;
-                    a.s.set("status", json!("idle"));
-                    let _ = a.s.save_meta();
-                    drop(a);
-                    conv.busy.store(false, Ordering::SeqCst);
-                    if let Some(id) = id2 {
-                        write(&out2, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}}));
-                    }
-                });
-            }
-            _ => reply(Err(err(-32601, "Method not found"))),
+        if !line.trim().is_empty() {
+            server.receive(&line);
         }
     }
     // stdin closed: let running prompts stop
-    for c in sessions.values() {
+    for c in server.sessions.values() {
         c.cancel.store(true, Ordering::SeqCst);
     }
     Ok(0)
+}
+
+impl Server {
+    fn receive(&mut self, line: &str) {
+        let Ok(msg) = serde_json::from_str::<Value>(line) else {
+            write(&self.out, json!({"jsonrpc": "2.0", "id": null, "error": err(-32700, "Parse error")}));
+            return;
+        };
+        let Some(method) = msg.get("method").and_then(|m| m.as_str()) else {
+            // an answer to one of our requests (a permission)
+            if let Some(tx) = msg["id"].as_str().and_then(|id| self.pending.lock().unwrap().get(id).cloned()) {
+                let _ = tx.send(msg.get("result").cloned().unwrap_or(json!({})));
+            }
+            return;
+        };
+        let id = msg.get("id").cloned();
+        let params = msg.get("params").cloned().unwrap_or(json!({}));
+        let answer = match method {
+            "initialize" => Some(self.initialize()),
+            _ if !self.initialized => Some(Err(err(-32600, "Initialize the connection first."))),
+            "session/new" => Some(self.open(&params, false)),
+            "session/load" => Some(self.open(&params, true)),
+            "session/cancel" => Some(self.cancel(&params)),
+            "session/prompt" => self.prompt(id.clone(), &params),
+            _ => Some(Err(err(-32601, "Method not found"))),
+        };
+        if let (Some(id), Some(a)) = (id, answer) {
+            respond(&self.out, &id, a);
+        }
+    }
+
+    fn initialize(&mut self) -> Answer {
+        self.initialized = true;
+        Ok(json!({"protocolVersion": 1, "agentInfo": {"name": "flash", "version": env!("CARGO_PKG_VERSION")},
+            "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true, "embeddedContext": true},
+                                  "mcpCapabilities": {"http": false, "sse": false}}, "authMethods": []}))
+    }
+
+    /// session/new or session/load: open the session and, for a load, replay its conversation.
+    fn open(&mut self, params: &Value, load: bool) -> Answer {
+        let cwd = PathBuf::from(params["cwd"].as_str().unwrap_or(""));
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            return Err(err(-32602, "cwd must be an existing absolute directory."));
+        }
+        let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        let (dir, sid) = if load {
+            let sid = params["sessionId"].as_str().unwrap_or("").to_string();
+            let d = crate::commands::find_session(&sid).map_err(|_| err(-32602, "Session not found."))?;
+            if crate::commands::workdir_of(&d) != cwd.display().to_string() {
+                return Err(err(-32602, "cwd does not match the saved session directory."));
+            }
+            (d, sid)
+        } else {
+            let sid = crate::session::new_session_id();
+            (crate::commands::sessions_dir().join(&sid), sid)
+        };
+        if self.sessions.get(&sid).is_some_and(|old| old.busy.load(Ordering::SeqCst)) {
+            return Err(err(-32000, "Cannot load a session while a prompt is running."));
+        }
+        let mut ov = self.overrides.clone();
+        ov.insert("workdir".into(), json!(cwd.display().to_string()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ui = Display::headless(sink(self.out.clone(), sid.clone()));
+        let launch = Launch { dir: &dir, resuming: load, overrides: &ov, interactive: true };
+        let mut agent = app::open_session(&launch, ui, cancel.clone()).map_err(|e| err(-32000, &format!("could not open the session: {e}")))?;
+        agent.set_approver(Some(approver(self.out.clone(), self.pending.clone(), sid.clone(), cancel.clone())));
+        if load {
+            for (role, text) in crate::commands::conversation(agent.items()) {
+                let kind = match role.as_str() {
+                    "user" => "user_message_chunk",
+                    "assistant" => "agent_message_chunk",
+                    _ => continue,
+                };
+                update(&self.out, &sid, json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
+            }
+        }
+        self.sessions.insert(sid.clone(), Arc::new(Conv { agent: Mutex::new(agent), cancel, busy: AtomicBool::new(false) }));
+        Ok(if load { json!({}) } else { json!({"sessionId": sid}) })
+    }
+
+    fn cancel(&self, params: &Value) -> Answer {
+        if let Some(c) = self.sessions.get(params["sessionId"].as_str().unwrap_or("")) {
+            c.cancel.store(true, Ordering::SeqCst);
+            if c.busy.load(Ordering::SeqCst) {
+                crate::tool::kill_running();
+            }
+        }
+        Ok(json!({}))
+    }
+
+    /// session/prompt: the turn runs on its own thread, which answers when it ends (None: no answer yet).
+    fn prompt(&self, id: Option<Value>, params: &Value) -> Option<Answer> {
+        let sid = params["sessionId"].as_str().unwrap_or("").to_string();
+        let Some(conv) = self.sessions.get(&sid).cloned() else {
+            return Some(Err(err(-32602, "Unknown sessionId; create or load the session first.")));
+        };
+        if conv.busy.swap(true, Ordering::SeqCst) {
+            return Some(Err(err(-32000, "A prompt is already running in this session.")));
+        }
+        let (text, images) = prompt_parts(&params["prompt"]);
+        let out = self.out.clone();
+        std::thread::spawn(move || {
+            conv.cancel.store(false, Ordering::SeqCst);
+            let stop = {
+                let mut agent = conv.agent.lock().unwrap();
+                let stop = run_prompt(&mut agent, &out, &sid, &text, &images);
+                agent.session.set(Meta::Status, json!("idle"));
+                let _ = agent.session.save_meta();
+                stop
+            };
+            conv.busy.store(false, Ordering::SeqCst);
+            if let Some(id) = id {
+                respond(&out, &id, Ok(json!({"stopReason": stop})));
+            }
+        });
+        None
+    }
+}
+
+/// Run one prompt; returns the ACP stop reason.
+fn run_prompt(agent: &mut Agent, out: &Out, sid: &str, text: &str, images: &[(String, String)]) -> &'static str {
+    let say = |t: String| update(out, sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}));
+    if let Err(e) = submit(agent, text, images) {
+        say(format!("[error: {e}]"));
+        return "end_turn";
+    }
+    match agent.run_turn() {
+        Ok(o) => {
+            if o.status != Status::Done {
+                say(format!("\n[{}: {}]", o.status, o.summary));
+            }
+            stop_reason(o.status)
+        }
+        Err(Interrupted) => {
+            let _ = agent.interrupted();
+            "cancelled"
+        }
+    }
+}
+
+fn stop_reason(status: Status) -> &'static str {
+    match status {
+        Status::StoppedMaxTurns | Status::StoppedMaxCost => "max_turn_requests",
+        Status::StoppedRefusal => "refusal",
+        Status::Interrupted => "cancelled",
+        Status::Done | Status::Error | Status::ContextFull => "end_turn",
+    }
+}
+
+fn respond(out: &Out, id: &Value, answer: Answer) {
+    let m = match answer {
+        Ok(res) => json!({"jsonrpc": "2.0", "id": id, "result": res}),
+        Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
+    };
+    write(out, m);
 }
 
 /// An ACP prompt (content blocks) as text and images.

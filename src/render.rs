@@ -5,6 +5,7 @@ use crate::ui::Theme;
 use regex::Regex;
 use std::sync::OnceLock;
 
+#[derive(Default)]
 pub struct Markdown {
     pending: String,
     in_code: bool,
@@ -37,7 +38,7 @@ fn keywords() -> &'static Regex {
 
 impl Markdown {
     pub fn new() -> Markdown {
-        Markdown { pending: String::new(), in_code: false, lang: String::new() }
+        Markdown::default()
     }
 
     /// Text in; whole rendered lines out (a partial last line waits for its newline).

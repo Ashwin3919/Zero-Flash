@@ -1,6 +1,6 @@
 //! Subcommands: sessions, trace, stats, models, doctor, check, gc, update (mcp, acp and web have their own files).
 
-use crate::config::{self, flash_home, read_object, Config};
+use crate::config::{flash_home, read_object, Config};
 use crate::meter::commas;
 use crate::provider::{self, Request};
 use anyhow::{anyhow, bail, Result};
@@ -286,7 +286,7 @@ pub fn cmd_stats(args: &[String]) -> Result<i32> {
 // ---- models / check --------------------------------------------------------------------------------------------- //
 
 pub fn user_config(overrides: &serde_json::Map<String, Value>) -> Config {
-    let mut cfg = Config(config::defaults());
+    let mut cfg = Config::default();
     cfg.merge(&read_object(&flash_home().join("config.json")).unwrap_or_default());
     cfg.merge(overrides);
     cfg

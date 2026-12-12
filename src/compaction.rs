@@ -88,7 +88,7 @@ pub fn estimate(v: &Value) -> u64 {
             _ => 0,
         }
     }
-    (chars(v) + 3) / 4
+    chars(v).div_ceil(4)
 }
 
 fn calls_and_results(item: &Value) -> (Vec<String>, Vec<String>) {
@@ -154,7 +154,7 @@ pub fn prepare(items: &[Value], keep: u64) -> Option<Prepared> {
             break;
         }
     }
-    let cut = *valid.iter().filter(|&&i| start < i && i <= target).last()?;
+    let cut = *valid.iter().rfind(|&&i| start < i && i <= target)?;
     let turn_start = (start..=cut).filter(|&i| user_start(&items[i])).max().unwrap_or(start);
     let split = !user_start(&items[cut]) && turn_start < cut;
     Some(Prepared {

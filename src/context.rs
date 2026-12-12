@@ -178,7 +178,7 @@ file when your task matches its description.\n{}\n</skills>", rows.join("\n")));
     }
     let me = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "flash".into());
     let me = if me.contains(' ') { format!("'{me}'") } else { me };
-    if cfg.bool("subagents", true) && crate::sub_depth() < cfg.u64("subagent_max_depth").unwrap_or(2) {
+    if cfg.bool("subagents", true) && crate::subagent::depth() < cfg.u64("subagent_max_depth").unwrap_or(2) {
         parts.push(format!("<subagents>\nFor a side question that needs much reading (where something is defined or used, how a \
 module works, what a long log says), you can start a helper agent from bash: `{me} sub \"QUESTION\"`. It works in the current \
 directory with read-only access and prints only its answer, so your own context holds the answer, not the files it read. \
@@ -199,7 +199,7 @@ mod tests {
     use super::*;
     #[test]
     fn block_names_cwd() {
-        let b = block(Path::new("/tmp"), &crate::config::Config(crate::config::defaults()));
+        let b = block(Path::new("/tmp"), &crate::config::Config::default());
         assert!(b.starts_with("<context>\n<environment>\ncwd: /tmp\nos: "));
         assert!(b.contains("</environment>\n<subagents>") && b.ends_with("</subagents>\n</context>\n\n"), "{b}");
         assert_eq!(context_window("nebius/x/claude-opus-5-5"), Some(1000000));

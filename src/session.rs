@@ -49,6 +49,62 @@ pub fn new_session_id() -> String {
     format!("{}-{}", local_stamp("%Y%m%d-%H%M%S"), &sha(seed.as_bytes())[..6])
 }
 
+/// The fields of `.state/meta.json`. The names are the on-disk keys (shared with Freehand); the enum makes a
+/// misspelt key a compile error instead of a silent zero.
+macro_rules! meta_keys {
+    ($($variant:ident => $name:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Meta { $($variant,)* }
+        impl Meta {
+            pub fn key(self) -> &'static str {
+                match self { $(Meta::$variant => $name,)* }
+            }
+        }
+        #[cfg(test)]
+        const META_KEYS: &[Meta] = &[$(Meta::$variant,)*];
+    };
+}
+
+meta_keys! {
+    Turn => "turn",
+    T0 => "t0",
+    Status => "status",
+    FinishSummary => "finish_summary",
+    ModelCalls => "model_calls",
+    InputTokens => "input_tokens",
+    CachedTokens => "cached_tokens",
+    CacheWriteTokens => "cache_write_tokens",
+    OutputTokens => "output_tokens",
+    ReasoningTokens => "reasoning_tokens",
+    CostUsd => "cost_usd",
+    CostKnown => "cost_known",
+    LastContextTokens => "last_context_tokens",
+    ModelLatencyS => "model_latency_s",
+    ToolCalls => "tool_calls",
+    BashCalls => "bash_calls",
+    Restarts => "restarts",
+    Crashes => "crashes",
+    TranscriptEdits => "transcript_edits",
+    TranscriptSha => "transcript_sha",
+    TranscriptEditPending => "transcript_edit_pending",
+    Version => "version",
+    SessionId => "session_id",
+    ElapsedS => "elapsed_s",
+    Subagent => "subagent",
+    Parent => "parent",
+    Subagents => "subagents",
+    SubagentLines => "subagent_lines",
+    SubagentInputTokens => "subagent_input_tokens",
+    SubagentCachedTokens => "subagent_cached_tokens",
+    SubagentOutputTokens => "subagent_output_tokens",
+    SubagentCostUsd => "subagent_cost_usd",
+    Title => "title",
+    Goal => "goal",
+    CompactionUsage => "compaction_usage",
+    InboxFileLines => "inbox_file_lines",
+    ForkedFrom => "forked_from",
+}
+
 pub enum Loaded {
     Same,
     Edited { before: usize, after: usize, tail: usize },
@@ -60,7 +116,7 @@ pub struct Session {
     pub log_dir: PathBuf,
     pub state_dir: PathBuf,
     pub out_dir: PathBuf,
-    pub meta: Map<String, Value>,
+    meta: Map<String, Value>,
     pub edited_pending: bool,
     transcript_sha: String,
     saved_len: usize,
@@ -109,24 +165,40 @@ impl Session {
     }
 
     // ---- meta ---------------------------------------------------------------------------------------------- //
-    pub fn n(&self, k: &str) -> u64 {
-        self.meta.get(k).and_then(|v| v.as_u64()).unwrap_or(0)
+    pub fn get(&self, k: Meta) -> Option<&Value> {
+        self.meta.get(k.key()).filter(|v| !v.is_null())
     }
-    pub fn f(&self, k: &str) -> f64 {
-        self.meta.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    pub fn n(&self, k: Meta) -> u64 {
+        self.get(k).and_then(|v| v.as_u64()).unwrap_or(0)
     }
-    pub fn add(&mut self, k: &str, by: u64) {
+    pub fn f(&self, k: Meta) -> f64 {
+        self.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    }
+    pub fn str(&self, k: Meta) -> Option<&str> {
+        self.get(k).and_then(|v| v.as_str())
+    }
+    pub fn flag(&self, k: Meta, default: bool) -> bool {
+        self.get(k).and_then(|v| v.as_bool()).unwrap_or(default)
+    }
+    pub fn add(&mut self, k: Meta, by: u64) {
         let v = self.n(k) + by;
-        self.meta.insert(k.into(), json!(v));
+        self.meta.insert(k.key().into(), json!(v));
     }
-    pub fn set(&mut self, k: &str, v: Value) {
-        self.meta.insert(k.into(), v);
+    pub fn set(&mut self, k: Meta, v: Value) {
+        self.meta.insert(k.key().into(), v);
+    }
+    pub fn remove(&mut self, k: Meta) {
+        self.meta.remove(k.key());
+    }
+    /// A copy of every field, for writing a derived session (/fork).
+    pub fn meta_snapshot(&self) -> Map<String, Value> {
+        self.meta.clone()
     }
 
     pub fn save_meta(&mut self) -> Result<()> {
-        let elapsed = ((now() - self.f("t0")) * 10.0).round() / 10.0;
-        self.set("elapsed_s", json!(elapsed));
-        self.set("transcript_edit_pending", json!(self.edited_pending));
+        let elapsed = ((now() - self.f(Meta::T0)) * 10.0).round() / 10.0;
+        self.set(Meta::ElapsedS, json!(elapsed));
+        self.set(Meta::TranscriptEditPending, json!(self.edited_pending));
         write_json(&self.state_dir.join("meta.json"), &Value::Object(self.meta.clone()))?;
         Ok(())
     }
@@ -139,7 +211,7 @@ impl Session {
                 self.meta.insert(k, v);
             }
         }
-        self.edited_pending = self.meta.get("transcript_edit_pending").and_then(|v| v.as_bool()).unwrap_or(false);
+        self.edited_pending = self.flag(Meta::TranscriptEditPending, false);
         let p = self.transcript_path();
         let items = match std::fs::read(&p) {
             Ok(raw) => match parse_items(&raw) {
@@ -164,7 +236,7 @@ impl Session {
         let raw = write_json(&self.transcript_path(), &json!({"items": items}))?;
         self.transcript_sha = sha(&raw);
         self.saved_len = items.len();
-        self.set("transcript_sha", json!(self.transcript_sha));
+        self.set(Meta::TranscriptSha, json!(self.transcript_sha));
         // An edited transcript becomes "last good" only once the API has accepted it.
         if good && !self.edited_pending {
             std::fs::copy(self.transcript_path(), self.state_dir.join("transcript.last_good.json"))?;
@@ -191,7 +263,7 @@ impl Session {
                 *items = edited;
                 items.extend(tail);
                 self.edited_pending = true;
-                self.add("transcript_edits", 1);
+                self.add(Meta::TranscriptEdits, 1);
                 Loaded::Edited { before, after, tail: tail_n }
             }
         }
@@ -205,7 +277,7 @@ impl Session {
     pub fn journal(&self, kind: &str, fields: Value) {
         let mut rec = Map::new();
         rec.insert("ts".into(), json!((now() * 1000.0).round() / 1000.0));
-        rec.insert("turn".into(), json!(self.n("turn")));
+        rec.insert("turn".into(), json!(self.n(Meta::Turn)));
         rec.insert("kind".into(), json!(kind));
         if let Value::Object(f) = fields {
             rec.extend(f);
@@ -264,5 +336,16 @@ mod tests {
         }
         assert_eq!(items, vec![json!({"n": 3}), json!({"n": 4})]);
         assert!(s.edited_pending);
+    }
+
+    #[test]
+    fn every_field_a_new_session_writes_has_a_meta_key() {
+        let d = std::env::temp_dir().join(format!("flash-meta-{}", std::process::id()));
+        let s = Session::open(&d).unwrap();
+        for k in s.meta.keys() {
+            let named = META_KEYS.iter().any(|m| m.key() == k);
+            assert!(named, "meta.json field {k:?} has no Meta variant");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

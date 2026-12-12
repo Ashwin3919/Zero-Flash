@@ -6,8 +6,10 @@ use crate::compaction;
 use crate::config::Config;
 use crate::hooks;
 use crate::meter;
-use crate::provider::{self, Provider, Reply, Request, SendError};
-use crate::session::{Loaded, Session};
+use crate::provider::{self, Provider, Reply, Request};
+use crate::retry::{self, unpaired, Decision};
+pub use crate::retry::ModelError;
+use crate::session::{Loaded, Session, Meta};
 use crate::tool::{self, BashError};
 use crate::trace::Trace;
 use crate::ui::Display;
@@ -19,11 +21,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const NO_RESULT: &str = "[harness] this tool call has no result: the agent process stopped before it returned";
-const NON_RETRYABLE: &[&str] = &[
-    "insufficient_quota", "quota_exceeded", "usage_limit_reached", "billing_hard_limit_reached", "invalid_api_key",
-    "authentication_error", "permission_error", "invalid_request_error", "context_length_exceeded",
-    "model_not_found", "content_policy_violation", "not_found_error",
-];
 
 pub const PROGRESS_PROMPT: &str = "
 ## Progress updates
@@ -71,38 +68,10 @@ impl Reminder {
     }
 }
 
-#[derive(Debug)]
-pub struct ModelError {
-    pub status: u16, // 0: no answer at all
-    pub body: String,
-    pub code: Option<String>,
-}
-
-impl ModelError {
-    fn new(status: u16, body: String) -> Self {
-        let code = provider::error_code(&body);
-        ModelError { status, body, code }
-    }
-    pub fn text(&self) -> String {
-        let msg = provider::error_message(&self.body);
-        if self.status == 0 { msg } else { format!("HTTP {}: {msg}", self.status) }
-    }
-    fn rejects_transcript_edit(&self) -> bool {
-        self.status == 400
-            || (self.status == 200
-                && matches!(self.code.as_deref(), Some("validation_error" | "invalid_request_error"))
-                && unpaired().is_match(&self.body))
-    }
-    fn overflow(&self) -> bool {
-        compaction::overflow(self.status, self.code.as_deref(), &self.body)
-    }
-}
-
-fn unpaired() -> &'static Regex {
+/// A 400 caused by reasoning items the API no longer accepts.
+fn reasoning_rejected() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)`tool_use` ids were found without `tool_result` blocks|No tool output found for function call|must be followed by tool messages responding to each|no tool call found for function call output").unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r"(?i)reasoning|encrypted|thinking|signature|thought").unwrap())
 }
 
 pub enum Fail {
@@ -110,30 +79,102 @@ pub enum Fail {
     Cancelled,
 }
 
+/// The model gets this many empty replies in a row before the turn ends with an error.
+const MAX_EMPTY_REPLIES: u32 = 3;
+
+/// After a model API error: try again (the transcript was repaired), or end the turn with this outcome.
+enum Recovery {
+    Retry,
+    Stop(Outcome),
+}
+
+/// The person stopped the turn (Esc / Ctrl+C). The caller runs `Agent::interrupted` to close it cleanly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interrupted;
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("interrupted")
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
 pub struct Agent {
-    pub s: Session,
+    /// The session on disk: meta, journal, transcript files.
+    pub session: Session,
     pub cfg: Config,
-    pub items: Vec<Value>,
+    /// The transcript sent with every request (the model may edit it on disk; see adopt_edits).
+    items: Vec<Value>,
     provider: Box<dyn Provider + Send>,
-    pub prompt: String,
+    prompt: String,
     notes: Vec<String>,
     user: String,
-    pub cancel: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    /// Where progress goes: the terminal, or a sink for the ACP and web front ends.
     pub ui: Display,
     trace: Trace,
     /// Asks the person about a command that needs approval; None: nobody to ask (refused).
-    pub approver: Option<crate::permissions::Approver>,
+    approver: Option<crate::permissions::Approver>,
     /// Prefixes the person allowed for this session ("allow" answers without "always").
-    pub session_allow: Vec<String>,
+    session_allow: Vec<String>,
     /// Messages the person sent while a turn runs; delivered before the next model call.
-    pub inbox: Arc<std::sync::Mutex<Vec<String>>>,
+    inbox: Arc<std::sync::Mutex<Vec<String>>>,
     /// Plan mode: commands run in a read-only sandbox.
-    pub plan_mode: bool,
+    plan_mode: bool,
+}
+
+/// How a run ended. The names (`as_str`) are what meta.json, the journal, hooks and the web/ACP front ends see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Done,
+    Error,
+    ContextFull,
+    StoppedMaxTurns,
+    StoppedMaxCost,
+    StoppedRefusal,
+    Interrupted,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Done => "done",
+            Status::Error => "error",
+            Status::ContextFull => "context_full",
+            Status::StoppedMaxTurns => "stopped_max_turns",
+            Status::StoppedMaxCost => "stopped_max_cost",
+            Status::StoppedRefusal => "stopped_refusal",
+            Status::Interrupted => "interrupted",
+        }
+    }
+
+    /// `flash -p` / `flash sub` exit code: 0 done, 1 error, 2 stopped by a limit, 130 interrupted.
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Status::Done => 0,
+            Status::Error => 1,
+            Status::Interrupted => 130,
+            Status::ContextFull | Status::StoppedMaxTurns | Status::StoppedMaxCost | Status::StoppedRefusal => 2,
+        }
+    }
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 pub struct Outcome {
-    pub status: &'static str,
+    pub status: Status,
     pub summary: String,
+}
+
+impl Outcome {
+    fn new(status: Status, summary: impl Into<String>) -> Outcome {
+        Outcome { status, summary: summary.into() }
+    }
 }
 
 impl Agent {
@@ -147,8 +188,54 @@ impl Agent {
         }
         let user = std::env::var("USER").unwrap_or_else(|_| "the current user".into());
         let trace = Trace::new(&s.dir);
-        Ok(Agent { s, cfg, items: vec![], provider, prompt, notes: vec![], user, cancel, ui, trace, approver: None,
+        Ok(Agent { session: s, cfg, items: vec![], provider, prompt, notes: vec![], user, cancel, ui, trace, approver: None,
                    session_allow: vec![], inbox: Arc::new(std::sync::Mutex::new(vec![])), plan_mode: false })
+    }
+
+    // ---- what front ends may see and set ------------------------------------------------------------------ //
+
+    pub fn items(&self) -> &[Value] {
+        &self.items
+    }
+    /// Append one transcript item (a user message built with `user_message*`).
+    pub fn push_item(&mut self, item: Value) {
+        self.items.push(item);
+    }
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+    /// Who answers approval requests; None: nobody (commands that need one are refused).
+    pub fn set_approver(&mut self, approver: Option<crate::permissions::Approver>) {
+        self.approver = approver;
+    }
+    /// Command prefixes the person allowed for this session only.
+    pub fn session_allowed(&self) -> &[String] {
+        &self.session_allow
+    }
+    /// Plan mode: commands run in a read-only sandbox.
+    pub fn set_plan_mode(&mut self, on: bool) {
+        self.plan_mode = on;
+    }
+    /// The queue of messages typed while a turn runs (shared with the thread that reads the keyboard).
+    pub fn inbox(&self) -> Arc<std::sync::Mutex<Vec<String>>> {
+        self.inbox.clone()
+    }
+    /// Messages still queued after a turn; they are no longer queued.
+    pub fn take_queued(&self) -> Vec<String> {
+        std::mem::take(&mut *self.inbox.lock().unwrap())
+    }
+    /// Put messages back in the queue (a stopped turn keeps them for later).
+    pub fn requeue(&self, messages: Vec<String>) {
+        self.inbox.lock().unwrap().extend(messages);
+    }
+
+    /// Continue a saved session: its transcript, with any tool call left without a result closed.
+    pub fn resume(&mut self) -> Result<()> {
+        self.items = self.session.load_state()?.unwrap_or_default();
+        self.session.add(Meta::Restarts, 1);
+        self.repair_tool_pairs()?;
+        self.session.log(&format!("resumed at turn {} ({} items)", self.session.n(Meta::Turn), self.items.len()));
+        Ok(())
     }
 
     /// Change the model (and provider) between turns (/model). Moving between transcript formats is not supported.
@@ -159,10 +246,10 @@ impl Agent {
                 anyhow::bail!("this session's transcript is in the {} format; start a /new session to use {p}", self.provider.name());
             }
             self.provider = new;
-            self.cfg.0.insert("provider".into(), json!(p));
+            self.cfg.set("provider", json!(p));
         }
         let before = self.cfg.model();
-        self.cfg.0.insert("model".into(), json!(model));
+        self.cfg.set("model", json!(model));
         if !self.items.is_empty() && before != model {
             self.notes.push(format!("[harness] the person switched the model from {before} to {model}."));
         }
@@ -170,7 +257,7 @@ impl Agent {
     }
 
     pub fn save_config(&self) -> Result<()> {
-        crate::session::write_json(&self.s.dir.join("config.json"), &Value::Object(self.cfg.0.clone()))?;
+        crate::session::write_json(&self.session.dir.join("config.json"), &self.cfg.to_json())?;
         Ok(())
     }
 
@@ -178,7 +265,7 @@ impl Agent {
     pub fn chore_cfg(&self) -> Config {
         let mut cfg = self.cfg.clone();
         if let Some(m) = self.cfg.str("chore_model") {
-            cfg.0.insert("model".into(), json!(m));
+            cfg.set("model", json!(m));
         }
         cfg
     }
@@ -186,9 +273,9 @@ impl Agent {
     /// Take up what subagents this session started have finished (they append to .state/subagents.jsonl): their
     /// tokens and cost count toward this session's, so the status line and max_cost_usd see them.
     pub fn ingest_subagents(&mut self) {
-        let path = self.s.state_dir.join("subagents.jsonl");
+        let path = self.session.state_dir.join("subagents.jsonl");
         let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let seen = self.s.n("subagent_lines") as usize;
+        let seen = self.session.n(Meta::SubagentLines) as usize;
         let lines: Vec<&str> = text.lines().collect();
         if lines.len() <= seen {
             return;
@@ -196,22 +283,22 @@ impl Agent {
         for line in &lines[seen..] {
             let Ok(r) = serde_json::from_str::<Value>(line) else { continue };
             let n = |k: &str| r[k].as_u64().unwrap_or(0);
-            self.s.add("subagents", 1);
-            self.s.add("subagent_input_tokens", n("input_tokens"));
-            self.s.add("subagent_cached_tokens", n("cached_tokens"));
-            self.s.add("subagent_output_tokens", n("output_tokens"));
+            self.session.add(Meta::Subagents, 1);
+            self.session.add(Meta::SubagentInputTokens, n("input_tokens"));
+            self.session.add(Meta::SubagentCachedTokens, n("cached_tokens"));
+            self.session.add(Meta::SubagentOutputTokens, n("output_tokens"));
             match r["cost_usd"].as_f64() {
                 Some(c) if r["cost_known"] != json!(false) => {
-                    let sub = ((self.s.f("subagent_cost_usd") + c) * 1e6).round() / 1e6;
-                    let total = ((self.s.f("cost_usd") + c) * 1e6).round() / 1e6;
-                    self.s.set("subagent_cost_usd", json!(sub));
-                    self.s.set("cost_usd", json!(total));
+                    let sub = ((self.session.f(Meta::SubagentCostUsd) + c) * 1e6).round() / 1e6;
+                    let total = ((self.session.f(Meta::CostUsd) + c) * 1e6).round() / 1e6;
+                    self.session.set(Meta::SubagentCostUsd, json!(sub));
+                    self.session.set(Meta::CostUsd, json!(total));
                 }
-                _ => self.s.set("cost_known", json!(false)),
+                _ => self.session.set(Meta::CostKnown, json!(false)),
             }
-            self.s.journal("subagent", r.clone());
+            self.session.journal("subagent", r.clone());
         }
-        self.s.set("subagent_lines", json!(lines.len()));
+        self.session.set(Meta::SubagentLines, json!(lines.len()));
     }
 
     pub fn window(&self) -> Option<u64> {
@@ -248,8 +335,8 @@ impl Agent {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        self.s.save_transcript(&self.items, true)?;
-        self.s.save_meta()
+        self.session.save_transcript(&self.items, true)?;
+        self.session.save_meta()
     }
 
     pub fn repair_tool_pairs(&mut self) -> Result<usize> {
@@ -259,7 +346,7 @@ impl Agent {
                 "[harness] {added} tool call(s) had no result because the agent process stopped before they returned; \
                  each got an error result. Re-run them if still needed."
             ));
-            self.s.journal("tool_result_repair", json!({"added": added}));
+            self.session.journal("tool_result_repair", json!({"added": added}));
             self.save()?;
         }
         Ok(added)
@@ -267,7 +354,7 @@ impl Agent {
 
     /// Take up an edit of transcript.json made by the model (through bash) or the person (/context).
     pub fn adopt_edits(&mut self, when: &str) {
-        match self.s.load_if_edited(&mut self.items) {
+        match self.session.load_if_edited(&mut self.items) {
             Loaded::Same => {}
             Loaded::Broken(e) => self.notes.push(format!(
                 "[harness] transcript.json was edited but could not be loaded ({e}); the previous transcript is used."
@@ -279,33 +366,33 @@ impl Agent {
                     String::new()
                 };
                 self.notes.push(format!("[harness] loaded your edited transcript.json ({before} -> {after} items{kept})."));
-                self.s.journal("transcript_edit", json!({"when": when, "items_before": before, "items_after": after, "tail": tail}));
+                self.session.journal("transcript_edit", json!({"when": when, "items_before": before, "items_after": after, "tail": tail}));
                 self.ui.edit(before, after);
             }
         }
     }
 
     pub fn cost_known(&self) -> bool {
-        self.s.meta.get("cost_known").and_then(|v| v.as_bool()).unwrap_or(true)
+        self.session.flag(Meta::CostKnown, true)
     }
 
     pub fn status_line(&self) -> String {
-        let s = &self.s;
-        let cost = if self.cost_known() { format!(" | ${:.2}", s.f("cost_usd")) } else { String::new() };
+        let s = &self.session;
+        let cost = if self.cost_known() { format!(" | ${:.2}", s.f(Meta::CostUsd)) } else { String::new() };
         let window = self.window().map(|w| format!(" / {}", meter::commas(w))).unwrap_or_default();
-        let subs = match s.n("subagents") {
+        let subs = match s.n(Meta::Subagents) {
             0 => String::new(),
             n => format!(" | {n} subagent{} (in {} out {})", if n == 1 { "" } else { "s" },
-                         meter::commas(s.n("subagent_input_tokens")), meter::commas(s.n("subagent_output_tokens"))),
+                         meter::commas(s.n(Meta::SubagentInputTokens)), meter::commas(s.n(Meta::SubagentOutputTokens))),
         };
         format!(
             "[harness] turn {} | context {}{window} tokens | total in {} (cached {}) out {}{cost}{subs} | {:.1} min elapsed",
-            s.n("turn"),
-            meter::commas(s.n("last_context_tokens")),
-            meter::commas(s.n("input_tokens")),
-            meter::commas(s.n("cached_tokens")),
-            meter::commas(s.n("output_tokens")),
-            (crate::session::now() - s.f("t0")) / 60.0
+            s.n(Meta::Turn),
+            meter::commas(s.n(Meta::LastContextTokens)),
+            meter::commas(s.n(Meta::InputTokens)),
+            meter::commas(s.n(Meta::CachedTokens)),
+            meter::commas(s.n(Meta::OutputTokens)),
+            (crate::session::now() - s.f(Meta::T0)) / 60.0
         )
     }
 
@@ -314,15 +401,15 @@ impl Agent {
         let window = self.window();
         crate::tui::Stats {
             model: self.cfg.model(),
-            context: if self.s.n("last_context_tokens") > 0 { self.s.n("last_context_tokens") } else { self.context_tokens() },
+            context: if self.session.n(Meta::LastContextTokens) > 0 { self.session.n(Meta::LastContextTokens) } else { self.context_tokens() },
             window,
             compact_at: compaction::threshold(window, &compaction::settings(&self.cfg)),
-            input: self.s.n("input_tokens"),
-            output: self.s.n("output_tokens"),
-            cost: self.cost_known().then(|| self.s.f("cost_usd")),
+            input: self.session.n(Meta::InputTokens),
+            output: self.session.n(Meta::OutputTokens),
+            cost: self.cost_known().then(|| self.session.f(Meta::CostUsd)),
             permissions: crate::permissions::mode(&self.cfg),
             sandbox: self.cfg.str("sandbox").unwrap_or_else(|| "off".into()),
-            subagents: self.s.n("subagents"),
+            subagents: self.session.n(Meta::Subagents),
         }
     }
 
@@ -345,7 +432,7 @@ text, without calling any tool; it is not part of the task and is not kept in th
             Ok((r, lat)) => {
                 self.account(&r, lat, "side", &cfg);
                 let (_, _, text) = self.provider.digest(&r, false);
-                let _ = self.s.save_meta();
+                let _ = self.session.save_meta();
                 Ok(text)
             }
             Err(Fail::Cancelled) => Err("stopped".into()),
@@ -375,39 +462,39 @@ text, without calling any tool; it is not part of the task and is not kept in th
     /// Cut the conversation back to before item `index` (a user message).
     pub fn rewind_to(&mut self, index: usize, label: &str) -> Result<()> {
         self.items.truncate(index);
-        self.s.meta.remove("compaction_usage");
+        self.session.remove(Meta::CompactionUsage);
         self.notes.push(format!("[harness] the person rewound the conversation to before their message “{}”; what came after it is gone.",
                                 label.chars().take(80).collect::<String>()));
-        self.s.journal("rewind", json!({"to_item": index}));
+        self.session.journal("rewind", json!({"to_item": index}));
         self.save()
     }
 
     pub fn is_subagent(&self) -> bool {
-        self.s.meta.get("parent").map(|p| !p.is_null()).unwrap_or(false)
+        self.session.get(Meta::Parent).is_some()
     }
 
     fn account(&mut self, r: &Reply, latency: f64, purpose: &str, cfg: &Config) {
         let u = &r.usage;
         let c = meter::cost(meter::price_for(cfg), u);
-        let s = &mut self.s;
-        s.add("model_calls", 1);
-        s.add("input_tokens", u.input);
-        s.add("cached_tokens", u.cached);
-        s.add("cache_write_tokens", u.cache_write);
-        s.add("output_tokens", u.output);
-        s.add("reasoning_tokens", u.reasoning);
+        let s = &mut self.session;
+        s.add(Meta::ModelCalls, 1);
+        s.add(Meta::InputTokens, u.input);
+        s.add(Meta::CachedTokens, u.cached);
+        s.add(Meta::CacheWriteTokens, u.cache_write);
+        s.add(Meta::OutputTokens, u.output);
+        s.add(Meta::ReasoningTokens, u.reasoning);
         match c {
             Some(c) => {
-                let total = ((s.f("cost_usd") + c) * 1e6).round() / 1e6;
-                s.set("cost_usd", json!(total));
+                let total = ((s.f(Meta::CostUsd) + c) * 1e6).round() / 1e6;
+                s.set(Meta::CostUsd, json!(total));
             }
-            None => s.set("cost_known", json!(false)),
+            None => s.set(Meta::CostKnown, json!(false)),
         }
         if purpose == "turn" {
-            s.set("last_context_tokens", json!(u.input));
+            s.set(Meta::LastContextTokens, json!(u.input));
         }
-        let lat = ((s.f("model_latency_s") + latency) * 10.0).round() / 10.0;
-        s.set("model_latency_s", json!(lat));
+        let lat = ((s.f(Meta::ModelLatencyS) + latency) * 10.0).round() / 10.0;
+        s.set(Meta::ModelLatencyS, json!(lat));
         s.journal("model_call", json!({
             "purpose": purpose, "model": r.model, "request_model": cfg.model(), "input_tokens": u.input,
             "cached_tokens": u.cached, "cache_write_tokens": u.cache_write, "output_tokens": u.output,
@@ -457,62 +544,33 @@ text, without calling any tool; it is not part of the task and is not kept in th
             let result = self.provider.send(&mut req);
             let sent = req.sent.take();
             self.ui.end_text();
-            let n = sent.map(|b| self.trace.request(self.s.n("turn"), purpose, &b));
-            let trace = &self.trace;
-            let outcome = |ok: bool, f: Value| {
-                if let Some(n) = n {
-                    trace.response(n, ok, f);
-                }
-            };
-            let (reason, wait, err) = match result {
+            let n = sent.map(|b| self.trace.request(self.session.n(Meta::Turn), purpose, &b));
+            let latency = t0.elapsed().as_secs_f64();
+            let err = match result {
                 Ok(r) => {
-                    outcome(true, json!({"latency_s": t0.elapsed().as_secs_f64(), "output": r.output,
-                        "usage": {"input": r.usage.input, "cached": r.usage.cached, "output": r.usage.output}}));
-                    return Ok((r, t0.elapsed().as_secs_f64()));
-                }
-                Err(SendError::Cancelled) => {
-                    outcome(false, json!({"error": "cancelled"}));
-                    return Err(Fail::Cancelled);
-                }
-                Err(SendError::Http { status, body, retry_after }) => {
-                    outcome(false, json!({"status": status, "error": body}));
-                    let e = ModelError::new(status, body);
-                    // A spent quota or a billing limit does not come back by waiting.
-                    let quota = status == 429
-                        && Regex::new(r"(?i)exceeded your current quota|insufficient_quota|billing|quota exceeded|usage limit").unwrap().is_match(&e.body);
-                    let fatal = quota
-                        || e.code.as_deref().map(|c| NON_RETRYABLE.contains(&c)).unwrap_or(false)
-                        || !(matches!(status, 408 | 409 | 429) || status >= 500);
-                    if fatal {
-                        return Err(Fail::Model(e));
+                    if let Some(n) = n {
+                        self.trace.response(n, true, json!({"latency_s": latency, "output": r.output,
+                            "usage": {"input": r.usage.input, "cached": r.usage.cached, "output": r.usage.output}}));
                     }
-                    let base = if status == 429 { 2.0 } else { 0.5 };
-                    let wait = retry_after.unwrap_or(base * 2f64.powi(tries as i32)).min(120.0);
-                    (format!("HTTP {status}"), wait, e)
+                    return Ok((r, latency));
                 }
-                Err(SendError::Stream { code, body }) => {
-                    outcome(false, json!({"status": 200, "error": body}));
-                    let e = ModelError::new(200, body);
-                    let retryable = matches!(code.as_deref(), Some("overloaded_error" | "api_error" | "server_error" | "rate_limit_error" | "rate_limit_exceeded"))
-                        || code.is_none();
-                    if !retryable || e.overflow() || (self.s.edited_pending && e.rejects_transcript_edit()) {
-                        return Err(Fail::Model(e));
-                    }
-                    (format!("the stream failed ({})", code.unwrap_or_default()), 0.5 * 2f64.powi(tries as i32), e)
-                }
-                Err(SendError::Interrupted(msg)) => {
-                    outcome(false, json!({"error": msg}));
-                    (msg.clone(), 0.5 * 2f64.powi(tries as i32), ModelError::new(0, msg))
-                }
-                Err(SendError::Network(msg)) => {
-                    outcome(false, json!({"error": msg}));
+                Err(e) => e,
+            };
+            if let Some(n) = n {
+                self.trace.response(n, false, retry::trace_record(&err));
+            }
+            let (reason, wait, err) = match retry::decide(err, tries, self.session.edited_pending) {
+                Decision::Cancelled => return Err(Fail::Cancelled),
+                Decision::GiveUp(e) => return Err(Fail::Model(e)),
+                Decision::Retry { reason, wait_s, err } => (reason, wait_s, err),
+                Decision::Reconnect(msg) => {
                     net_tries += 1;
                     if net_tries > max + 4 {
                         return Err(Fail::Model(ModelError::new(0, msg)));
                     }
-                    let wait = (5.0 * 2f64.powi(net_tries.min(4) as i32 - 1)).min(60.0);
+                    let wait = retry::reconnect_wait(net_tries);
                     self.ui.retry(&format!("connection problem: {msg}"), wait, net_tries, max + 4);
-                    self.s.journal("retry", json!({"reason": msg, "wait_s": wait, "attempt": net_tries, "layer": "connection"}));
+                    self.session.journal("retry", json!({"reason": msg, "wait_s": wait, "attempt": net_tries, "layer": "connection"}));
                     if !self.sleep(wait) {
                         return Err(Fail::Cancelled);
                     }
@@ -524,7 +582,7 @@ text, without calling any tool; it is not part of the task and is not kept in th
             }
             tries += 1;
             self.ui.retry(&reason, wait, tries, max);
-            self.s.journal("retry", json!({"reason": reason, "status": err.status, "wait_s": wait, "attempt": tries,
+            self.session.journal("retry", json!({"reason": reason, "status": err.status, "wait_s": wait, "attempt": tries,
                                            "detail": provider::error_message(&err.body)}));
             if !self.sleep(wait) {
                 return Err(Fail::Cancelled);
@@ -545,7 +603,7 @@ text, without calling any tool; it is not part of the task and is not kept in th
     /// The context size now: the last request's real size plus an estimate of what was added since; an estimate of
     /// everything once the messages it counted have changed.
     pub fn context_tokens(&self) -> u64 {
-        if let Some(b) = self.s.meta.get("compaction_usage") {
+        if let Some(b) = self.session.get(Meta::CompactionUsage) {
             let count = b["count"].as_u64().unwrap_or(0) as usize;
             let tokens = b["tokens"].as_u64().unwrap_or(0);
             if tokens > 0
@@ -577,7 +635,7 @@ text, without calling any tool; it is not part of the task and is not kept in th
         let Some(prep) = compaction::prepare(&self.items, opts.keep_recent_tokens) else { return Ok(false) };
         let reason = if force { "overflow" } else if opts.enabled { "threshold" } else { "fallback" };
         self.ui.info(&format!("compacting the context ({} tokens, {reason})…", meter::commas(before)));
-        let original_sha = self.s.transcript_sha();
+        let original_sha = self.session.transcript_sha();
         let mut parts = vec![];
         let mut tasks = vec![(prep.history.clone(), prep.previous.clone(), false)];
         if !prep.prefix.is_empty() {
@@ -605,7 +663,7 @@ text, without calling any tool; it is not part of the task and is not kept in th
                 return Ok(false);
             }
             let mut cfg = self.chore_cfg();
-            cfg.0.insert("max_output_tokens".into(), json!(cap));
+            cfg.set("max_output_tokens", json!(cap));
             let resp = match self.call(&cfg, compaction::SYSTEM, Some(&items), &[], "compaction") {
                 Ok((r, lat)) => {
                     self.account(&r, lat, "compaction", &cfg);
@@ -634,20 +692,20 @@ text, without calling any tool; it is not part of the task and is not kept in th
         }
         // An edit made while summarizing wins over the summary of the old version.
         self.adopt_edits("before the call");
-        if self.s.transcript_sha() != original_sha {
+        if self.session.transcript_sha() != original_sha {
             self.compaction_failed("the transcript changed while summarizing; kept the edit");
             return Ok(false);
         }
         let tag = &crate::session::sha(format!("{}", crate::session::now()).as_bytes())[..8];
-        let archive = self.s.out_dir.join(format!("compaction-{:04}-{tag}.json", self.s.n("turn")));
+        let archive = self.session.out_dir.join(format!("compaction-{:04}-{tag}.json", self.session.n(Meta::Turn)));
         let _ = crate::session::write_json(&archive, &json!({"items": old}));
         let old_n = self.items.len();
         self.items = replacement;
-        self.s.meta.remove("compaction_usage");
-        self.s.edited_pending = true;
+        self.session.remove(Meta::CompactionUsage);
+        self.session.edited_pending = true;
         let _ = self.save();
         let after = self.context_tokens();
-        self.s.journal("compaction", json!({"tokens_before": before, "estimated_tokens_after": after, "old_items": old_n,
+        self.session.journal("compaction", json!({"tokens_before": before, "estimated_tokens_after": after, "old_items": old_n,
             "new_items": self.items.len(), "archive": archive.display().to_string(), "reason": reason}));
         self.ui.info(&format!(
             "compacted: {} -> about {} tokens ({old_n} -> {} items); the full history is in {}",
@@ -657,7 +715,7 @@ text, without calling any tool; it is not part of the task and is not kept in th
     }
 
     fn compaction_failed(&mut self, error: &str) {
-        self.s.journal("compaction_failed", json!({"error": error}));
+        self.session.journal("compaction_failed", json!({"error": error}));
         self.ui.info(&format!("compaction failed: {error}"));
     }
 
@@ -670,151 +728,87 @@ text, without calling any tool; it is not part of the task and is not kept in th
         }
         self.notes.push("[harness] the user interrupted your previous turn.".into());
         self.flush_notes();
-        self.s.journal("interrupt", json!({}));
-        self.s.set("status", json!("idle"));
+        self.session.journal("interrupt", json!({}));
+        self.session.set(Meta::Status, json!("idle"));
         self.cancel.store(false, Ordering::SeqCst);
         self.save()
     }
 
     /// Run until the model replies without a tool call, or a stop condition. Err only when stopped (Ctrl+C).
-    pub fn run_turn(&mut self) -> Result<Outcome, ()> {
+    pub fn run_turn(&mut self) -> Result<Outcome, Interrupted> {
         let out = self.run_turn_inner();
         if let Ok(o) = &out {
             let summary: String = o.summary.chars().take(2000).collect();
-            hooks::run("post_turn", json!({"status": o.status, "summary": summary, "turn": self.s.n("turn"),
-                "session": self.s.dir.display().to_string(), "cost_usd": self.s.f("cost_usd")}), &self.cfg.workdir(), false);
+            hooks::run("post_turn", json!({"status": o.status.as_str(), "summary": summary, "turn": self.session.n(Meta::Turn),
+                "session": self.session.dir.display().to_string(), "cost_usd": self.session.f(Meta::CostUsd)}), &self.cfg.workdir(), false);
         }
         out
     }
 
-    fn run_turn_inner(&mut self) -> Result<Outcome, ()> {
-        let start_turn = self.s.n("turn");
+    fn run_turn_inner(&mut self) -> Result<Outcome, Interrupted> {
+        let start_turn = self.session.n(Meta::Turn);
         let mut empty = 0;
         let mut progress = (self.cfg.get("progress_updates").and_then(|v| v.as_bool()) == Some(true)).then(Reminder::new);
         let mut overflow_compacted = false;
         let tools = vec![tool::spec(&self.user)];
         loop {
-            let max_turns = self.cfg.u64("max_turns").unwrap_or(u64::MAX);
-            if self.s.n("turn") - start_turn >= max_turns {
-                return Ok(Outcome { status: "stopped_max_turns", summary: format!("max_turns={max_turns} reached") });
-            }
-            if let Some(cap) = self.cfg.f64("max_cost_usd") {
-                if self.s.f("cost_usd") >= cap {
-                    return Ok(Outcome { status: "stopped_max_cost", summary: format!("max_cost_usd={cap} reached") });
-                }
+            if let Some(stop) = self.limit_reached(start_turn) {
+                return Ok(stop);
             }
             if self.cancelled() {
-                return Err(());
+                return Err(Interrupted);
             }
             self.adopt_edits("before the call");
             self.flush_notes();
-            let mut queued: Vec<String> = std::mem::take(&mut *self.inbox.lock().unwrap());
-            // messages written to .state/inbox.jsonl (the person, watching this session from another one)
-            if let Ok(text) = std::fs::read_to_string(self.s.state_dir.join("inbox.jsonl")) {
-                let seen = self.s.n("inbox_file_lines") as usize;
-                let lines: Vec<&str> = text.lines().collect();
-                for l in lines.iter().skip(seen) {
-                    if let Some(t) = serde_json::from_str::<Value>(l).ok().and_then(|v| v["text"].as_str().map(String::from)) {
-                        queued.push(format!("[a message from the person, who is watching this session] {t}"));
-                    }
-                }
-                if lines.len() > seen {
-                    self.s.set("inbox_file_lines", json!(lines.len()));
-                }
-            }
-            for text in queued {
-                let m = self.provider.user(&text);
-                self.items.push(m);
-                self.s.journal("user", json!({"text": text, "queued": true}));
-                self.ui.delivered(&text);
-            }
-            self.s.add("turn", 1);
+            self.deliver_queued();
+            self.session.add(Meta::Turn, 1);
             if !overflow_compacted {
                 if let Err(Fail::Cancelled) = self.compact(false) {
-                    return Err(());
+                    return Err(Interrupted);
                 }
             }
             if let Some(p) = progress.as_mut() {
-                if let Some(n) = p.note() {
-                    let sent = p.sent;
-                    self.note(n);
-                    self.s.journal("progress_reminder", json!({"count": sent}));
-                    let _ = self.save();
-                }
+                self.remind_progress(p);
             }
-            self.ui.turn(self.s.n("turn"));
+            self.ui.turn(self.session.n(Meta::Turn));
             let checkpoint = (self.items.len(), Self::fingerprint(&self.items));
 
             let cfg = self.cfg.clone();
             let prompt = self.prompt.clone();
             let (reply, latency) = match self.call(&cfg, &prompt, None, &tools, "turn") {
                 Ok(r) => r,
-                Err(Fail::Cancelled) => return Err(()),
-                Err(Fail::Model(e)) => {
-                    if e.overflow() {
-                        if !overflow_compacted && matches!(self.compact(true), Ok(true)) {
-                            overflow_compacted = true;
-                            continue;
-                        }
-                        return Ok(Outcome { status: "context_full", summary: self.context_full() });
-                    }
-                    if self.s.edited_pending && e.rejects_transcript_edit() {
-                        if let Some(good) = self.s.last_good() {
-                            self.items = good;
-                            let body: String = e.body.chars().take(1500).collect();
-                            self.note(&format!("[harness] the API rejected your edited transcript (HTTP {}); the last accepted transcript was restored. Error: {body}", e.status));
-                            self.s.journal("transcript_revert", json!({"error": body}));
-                            self.ui.info("the API rejected the edited transcript; restored the last accepted one");
-                            self.s.edited_pending = false;
-                            let _ = self.save();
-                            continue;
-                        }
-                    }
-                    if e.status == 400 && unpaired().is_match(&e.body) && self.repair_tool_pairs().unwrap_or(0) > 0 {
-                        continue;
-                    }
-                    if e.status == 400
-                        && Regex::new(r"(?i)reasoning|encrypted|thinking|signature|thought").unwrap().is_match(&e.body)
-                        && self.provider.strip_reasoning(&mut self.items) > 0
-                    {
-                        let body: String = e.body.chars().take(1000).collect();
-                        self.note(&format!("[harness] the API rejected earlier reasoning items (HTTP 400), so they were removed from your transcript. Error: {body}"));
-                        self.s.journal("reasoning_strip", json!({"error": body}));
-                        let _ = self.save();
-                        continue;
-                    }
-                    if e.code.as_deref() == Some("context_length_exceeded") {
-                        return Ok(Outcome { status: "context_full", summary: self.context_full() });
-                    }
-                    return Ok(Outcome { status: "error", summary: e.text() });
-                }
+                Err(Fail::Cancelled) => return Err(Interrupted),
+                Err(Fail::Model(e)) => match self.recover(&e, &mut overflow_compacted) {
+                    Recovery::Retry => continue,
+                    Recovery::Stop(o) => return Ok(o),
+                },
             };
-            self.s.edited_pending = false;
+            self.session.edited_pending = false;
             self.account(&reply, latency, "turn", &cfg);
             overflow_compacted = false;
             let key = self.request_key();
-            let tokens = self.s.n("last_context_tokens");
-            self.s.set("compaction_usage", json!({"count": checkpoint.0, "prefix": checkpoint.1, "tokens": tokens, "request": key}));
+            let tokens = self.session.n(Meta::LastContextTokens);
+            self.session.set(Meta::CompactionUsage, json!({"count": checkpoint.0, "prefix": checkpoint.1, "tokens": tokens, "request": key}));
             if reply.refusal {
                 let _ = self.save();
-                return Ok(Outcome {
-                    status: "stopped_refusal",
-                    summary: "the model's safety classifier declined this turn; nothing from that response was kept or run".into(),
-                });
+                return Ok(Outcome::new(
+                    Status::StoppedRefusal,
+                    "the model's safety classifier declined this turn; nothing from that response was kept or run",
+                ));
             }
             let (new_items, calls, text) = self.provider.digest(&reply, self.cfg.bool("keep_reasoning_items", true));
             if calls.is_empty() && text.trim().is_empty() && reply.incomplete.is_none() {
                 empty += 1;
                 let _ = self.save();
-                if empty >= 3 {
-                    return Ok(Outcome {
-                        status: "error",
-                        summary: "the model returned no assistant text or tool calls in 3 consecutive responses; no final answer was received".into(),
-                    });
+                if empty >= MAX_EMPTY_REPLIES {
+                    return Ok(Outcome::new(
+                        Status::Error,
+                        "the model returned no assistant text or tool calls in 3 consecutive responses; no final answer was received",
+                    ));
                 }
-                self.ui.retry("the model sent an empty reply", 0.2, empty, 2);
+                self.ui.retry("the model sent an empty reply", 0.2, empty, MAX_EMPTY_REPLIES - 1);
                 if !self.sleep(0.2) {
-                    return Err(());
+                    return Err(Interrupted);
                 }
                 continue;
             }
@@ -827,45 +821,137 @@ text, without calling any tool; it is not part of the task and is not kept in th
                 self.notes.push(format!("[harness] the model response was cut off: {d}"));
             }
             if !text.is_empty() {
-                self.s.journal("assistant", json!({"text": text}));
+                self.session.journal("assistant", json!({"text": text}));
             }
-            for (k, call) in calls.iter().enumerate() {
-                if self.cancelled() {
-                    return Err(());
-                }
-                let k = k + 1;
-                let (args, mut result) = match serde_json::from_str::<Value>(&call.arguments) {
-                    Ok(a) => {
-                        let bad = call.invalid.clone().or_else(|| tool::invalid_arguments(&call.name, &a));
-                        (a, bad)
-                    }
-                    Err(e) => (json!({}), Some(format!("{}: arguments are not valid JSON ({e})", call.name))),
-                };
-                self.s.add("tool_calls", 1);
-                self.s.journal("tool_call", json!({"tool": call.name, "args": args.to_string()}));
-                if result.is_none() {
-                    result = Some(if call.name == "bash" { self.run_bash(&args, k)? } else { format!("unknown tool {}", call.name) });
-                }
-                let r = self.provider.tool_result(&call.id, result.as_deref().unwrap());
-                self.items.push(r);
-            }
-            self.ingest_subagents();
-            self.adopt_edits("mid-turn");
-            self.flush_notes();
-            if self.cfg.bool("status_line", true) {
-                let line = self.status_line();
-                self.note(&line);
-            }
-            let _ = self.save();
-            let line = self.status_line();
-            self.s.log(&format!("{} | {} tool calls | {} items", &line[10..], calls.len(), self.items.len()));
-            self.ui.status(&line[10..]);
-            if crate::tui::active() {
-                crate::tui::set_stats(self.tui_stats());
-            }
+            self.run_calls(&calls)?;
+            self.end_step(calls.len());
             if calls.is_empty() && reply.incomplete.is_none() {
-                return Ok(Outcome { status: "done", summary: text });
+                return Ok(Outcome::new(Status::Done, text));
             }
+        }
+    }
+
+    /// max_turns for this run, or max_cost_usd for the session.
+    fn limit_reached(&self, start_turn: u64) -> Option<Outcome> {
+        let max_turns = self.cfg.u64("max_turns").unwrap_or(u64::MAX);
+        if self.session.n(Meta::Turn) - start_turn >= max_turns {
+            return Some(Outcome::new(Status::StoppedMaxTurns, format!("max_turns={max_turns} reached")));
+        }
+        let cap = self.cfg.f64("max_cost_usd")?;
+        (self.session.f(Meta::CostUsd) >= cap).then(|| Outcome::new(Status::StoppedMaxCost, format!("max_cost_usd={cap} reached")))
+    }
+
+    /// Messages the person sent while the model worked: typed here (the inbox), or written to .state/inbox.jsonl
+    /// from another session that is watching this one. They go in as user messages before the next call.
+    fn deliver_queued(&mut self) {
+        let mut queued: Vec<String> = std::mem::take(&mut *self.inbox.lock().unwrap());
+        if let Ok(text) = std::fs::read_to_string(self.session.state_dir.join("inbox.jsonl")) {
+            let seen = self.session.n(Meta::InboxFileLines) as usize;
+            let lines: Vec<&str> = text.lines().collect();
+            for l in lines.iter().skip(seen) {
+                if let Some(t) = serde_json::from_str::<Value>(l).ok().and_then(|v| v["text"].as_str().map(String::from)) {
+                    queued.push(format!("[a message from the person, who is watching this session] {t}"));
+                }
+            }
+            if lines.len() > seen {
+                self.session.set(Meta::InboxFileLines, json!(lines.len()));
+            }
+        }
+        for text in queued {
+            let m = self.provider.user(&text);
+            self.items.push(m);
+            self.session.journal("user", json!({"text": text, "queued": true}));
+            self.ui.delivered(&text);
+        }
+    }
+
+    fn remind_progress(&mut self, p: &mut Reminder) {
+        if let Some(n) = p.note() {
+            self.note(n);
+            self.session.journal("progress_reminder", json!({"count": p.sent}));
+            let _ = self.save();
+        }
+    }
+
+    /// What to do about an error the model API returned: repair the transcript and retry, or end the turn.
+    fn recover(&mut self, e: &ModelError, overflow_compacted: &mut bool) -> Recovery {
+        if e.overflow() {
+            if !*overflow_compacted && matches!(self.compact(true), Ok(true)) {
+                *overflow_compacted = true;
+                return Recovery::Retry;
+            }
+            return Recovery::Stop(Outcome::new(Status::ContextFull, self.context_full()));
+        }
+        if self.session.edited_pending && e.rejects_transcript_edit() {
+            if let Some(good) = self.session.last_good() {
+                self.items = good;
+                let body: String = e.body.chars().take(1500).collect();
+                self.note(&format!("[harness] the API rejected your edited transcript (HTTP {}); the last accepted transcript was restored. Error: {body}", e.status));
+                self.session.journal("transcript_revert", json!({"error": body}));
+                self.ui.info("the API rejected the edited transcript; restored the last accepted one");
+                self.session.edited_pending = false;
+                let _ = self.save();
+                return Recovery::Retry;
+            }
+        }
+        if e.status == 400 && unpaired().is_match(&e.body) && self.repair_tool_pairs().unwrap_or(0) > 0 {
+            return Recovery::Retry;
+        }
+        if e.status == 400 && reasoning_rejected().is_match(&e.body) && self.provider.strip_reasoning(&mut self.items) > 0 {
+            let body: String = e.body.chars().take(1000).collect();
+            self.note(&format!("[harness] the API rejected earlier reasoning items (HTTP 400), so they were removed from your transcript. Error: {body}"));
+            self.session.journal("reasoning_strip", json!({"error": body}));
+            let _ = self.save();
+            return Recovery::Retry;
+        }
+        if e.code.as_deref() == Some("context_length_exceeded") {
+            return Recovery::Stop(Outcome::new(Status::ContextFull, self.context_full()));
+        }
+        Recovery::Stop(Outcome::new(Status::Error, e.text()))
+    }
+
+    /// Run the reply's tool calls in order; each gets a result item (an argument error is a result too).
+    fn run_calls(&mut self, calls: &[provider::Call]) -> Result<(), Interrupted> {
+        for (k, call) in calls.iter().enumerate() {
+            if self.cancelled() {
+                return Err(Interrupted);
+            }
+            let (args, invalid) = match serde_json::from_str::<Value>(&call.arguments) {
+                Ok(a) => {
+                    let bad = call.invalid.clone().or_else(|| tool::invalid_arguments(&call.name, &a));
+                    (a, bad)
+                }
+                Err(e) => (json!({}), Some(format!("{}: arguments are not valid JSON ({e})", call.name))),
+            };
+            self.session.add(Meta::ToolCalls, 1);
+            self.session.journal("tool_call", json!({"tool": call.name, "args": args.to_string()}));
+            let result = match invalid {
+                Some(why) => why,
+                None if call.name == "bash" => self.run_bash(&args, k + 1)?,
+                None => format!("unknown tool {}", call.name),
+            };
+            let r = self.provider.tool_result(&call.id, &result);
+            self.items.push(r);
+        }
+        Ok(())
+    }
+
+    /// After a step: subagent costs, the model's own transcript edits, the status line note, save, report.
+    fn end_step(&mut self, calls: usize) {
+        self.ingest_subagents();
+        self.adopt_edits("mid-turn");
+        self.flush_notes();
+        if self.cfg.bool("status_line", true) {
+            let line = self.status_line();
+            self.note(&line);
+        }
+        let _ = self.save();
+        let line = self.status_line();
+        let short = line.get(10..).unwrap_or(&line);
+        self.session.log(&format!("{short} | {calls} tool calls | {} items", self.items.len()));
+        self.ui.status(short);
+        if crate::tui::active() {
+            crate::tui::set_stats(self.tui_stats());
         }
     }
 
@@ -873,20 +959,20 @@ text, without calling any tool; it is not part of the task and is not kept in th
         let w = self.window().map(|w| format!(" of {}", meter::commas(w))).unwrap_or_default();
         format!(
             "the context no longer fits the model's window{w} tokens (last request: {} tokens before this turn)",
-            meter::commas(self.s.n("last_context_tokens"))
+            meter::commas(self.session.n(Meta::LastContextTokens))
         )
     }
 
-    fn run_bash(&mut self, args: &Value, k: usize) -> Result<String, ()> {
-        let outfile = self.s.out_dir.join(format!("t{:03}_c{k}.txt", self.s.n("turn")));
+    fn run_bash(&mut self, args: &Value, k: usize) -> Result<String, Interrupted> {
+        let outfile = self.session.out_dir.join(format!("t{:03}_c{k}.txt", self.session.n(Meta::Turn)));
         let cmd = args["command"].as_str().unwrap_or("").to_string();
         let workdir = self.cfg.workdir();
         self.ui.tool_start(args["description"].as_str().unwrap_or(""), &cmd);
-        let payload = json!({"command": cmd, "cwd": workdir.display().to_string(), "session": self.s.dir.display().to_string()});
+        let payload = json!({"command": cmd, "cwd": workdir.display().to_string(), "session": self.session.dir.display().to_string()});
         match crate::permissions::check(&self.cfg, &cmd, &workdir, &self.session_allow) {
             crate::permissions::Check::Allowed => {}
             crate::permissions::Check::Denied(why) => {
-                self.s.journal("tool_blocked", json!({"reason": why}));
+                self.session.journal("tool_blocked", json!({"reason": why}));
                 self.ui.tool_end(1, 0.0, false, &format!("refused: {why}"));
                 return Ok(format!("bash: refused: this command {why}; nothing was run"));
             }
@@ -896,21 +982,21 @@ text, without calling any tool; it is not part of the task and is not kept in th
                     None => crate::permissions::Approval::Deny,
                 };
                 if self.cancelled() {
-                    return Err(());
+                    return Err(Interrupted);
                 }
                 match answer {
                     crate::permissions::Approval::Allow => {
-                        self.s.journal("approved", json!({"command": cmd, "always": false}));
+                        self.session.journal("approved", json!({"command": cmd, "always": false}));
                     }
                     crate::permissions::Approval::AllowAlways => {
                         let p = crate::permissions::asked_prefix(&self.cfg, &cmd, &workdir);
                         let _ = crate::permissions::remember(&workdir, &p);
                         self.session_allow.push(p.clone());
-                        self.s.journal("approved", json!({"command": cmd, "always": p}));
+                        self.session.journal("approved", json!({"command": cmd, "always": p}));
                     }
                     crate::permissions::Approval::Deny => {
                         let interactive = self.approver.is_some();
-                        self.s.journal("tool_blocked", json!({"reason": why, "asked": interactive}));
+                        self.session.journal("tool_blocked", json!({"reason": why, "asked": interactive}));
                         self.ui.tool_end(1, 0.0, false, "not allowed");
                         return Ok(if interactive {
                             format!("bash: the person said no to this command ({why}); nothing was run. Respect that: do not reach the same \
@@ -925,49 +1011,49 @@ say in your reply what needs to be run.", crate::permissions::mode(&self.cfg))
             }
         }
         if let Some(reason) = hooks::run("pre_bash", payload, &workdir, true) {
-            self.s.journal("tool_blocked", json!({"reason": reason}));
+            self.session.journal("tool_blocked", json!({"reason": reason}));
             self.ui.tool_end(1, 0.0, false, &format!("blocked by hook: {reason}"));
             return Ok(format!("bash: blocked by hook: {reason}"));
         }
-        let r = tool::run_bash(
-            args,
-            self.cfg.u64("bash_timeout_s").unwrap_or(120),
-            &workdir,
-            &outfile,
-            &self.s.dir,
-            self.cfg.u64("tool_output_max_chars").unwrap_or(40000) as usize,
-            &self.cancel,
-            &crate::sandbox::Sandbox::from_config(&self.cfg, &workdir, &self.s.dir, self.plan_mode),
-        );
+        let sandbox = crate::sandbox::Sandbox::from_config(&self.cfg, &workdir, &self.session.dir, self.plan_mode);
+        let r = tool::run_bash(args, &tool::BashRun {
+            default_timeout: self.cfg.u64("bash_timeout_s").unwrap_or(120),
+            workdir: &workdir,
+            outfile: &outfile,
+            session_dir: &self.session.dir,
+            max_chars: self.cfg.u64("tool_output_max_chars").unwrap_or(40000) as usize,
+            cancel: &self.cancel,
+            sandbox: &sandbox,
+        });
         match r {
             Ok(o) => {
-                self.s.add("bash_calls", 1);
-                self.s.journal("tool_result", json!({"tool": "bash", "exit_code": o.exit_code, "killed": o.killed,
+                self.session.add(Meta::BashCalls, 1);
+                self.session.journal("tool_result", json!({"tool": "bash", "exit_code": o.exit_code, "killed": o.killed,
                     "duration_s": (o.duration * 10.0).round() / 10.0, "chars": o.chars, "output": outfile.display().to_string()}));
                 hooks::run("post_bash", json!({"command": cmd, "exit_code": o.exit_code, "duration_s": o.duration,
-                    "session": self.s.dir.display().to_string()}), &workdir, false);
+                    "session": self.session.dir.display().to_string()}), &workdir, false);
                 self.ui.tool_end(o.exit_code, o.duration, o.killed, &o.text);
                 Ok(o.text)
             }
-            Err(BashError::Cancelled) => Err(()),
+            Err(BashError::Cancelled) => Err(Interrupted),
             Err(BashError::Usage(msg)) => Ok(msg),
             Err(BashError::Io(e)) => {
                 let msg = format!("bash: the tool call failed ({e})");
-                self.s.journal("tool_error", json!({"tool": "bash", "error": msg}));
+                self.session.journal("tool_error", json!({"tool": "bash", "error": msg}));
                 Ok(msg)
             }
         }
     }
 
-    pub fn finish(&mut self, status: &str, summary: &str) -> Result<()> {
-        self.s.set("status", json!(status));
-        self.s.set("finish_summary", json!(summary));
-        std::fs::write(self.s.log_dir.join("result.md"), format!("# {status}\n\n{summary}\n"))?;
+    pub fn finish(&mut self, status: Status, summary: &str) -> Result<()> {
+        self.session.set(Meta::Status, json!(status.as_str()));
+        self.session.set(Meta::FinishSummary, json!(summary));
+        std::fs::write(self.session.log_dir.join("result.md"), format!("# {status}\n\n{summary}\n"))?;
         let short: String = summary.chars().take(2000).collect();
-        self.s.journal("finish", json!({"status": status, "summary": short}));
+        self.session.journal("finish", json!({"status": status.as_str(), "summary": short}));
         self.save()?;
-        let cost = if self.cost_known() { format!("${:.2}", self.s.f("cost_usd")) } else { "cost unknown".into() };
-        self.s.log(&format!("finished: {status} after {} turns, {cost}", self.s.n("turn")));
+        let cost = if self.cost_known() { format!("${:.2}", self.session.f(Meta::CostUsd)) } else { "cost unknown".into() };
+        self.session.log(&format!("finished: {status} after {} turns, {cost}", self.session.n(Meta::Turn)));
         Ok(())
     }
 
@@ -980,5 +1066,39 @@ say in your reply what needs to be run.", crate::permissions::mode(&self.cfg))
             .map(|m| compaction::text(&m["content"]))
             .filter(|t| !t.trim().is_empty())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statuses_keep_their_names_and_exit_codes() {
+        let all = [
+            (Status::Done, "done", 0),
+            (Status::Error, "error", 1),
+            (Status::ContextFull, "context_full", 2),
+            (Status::StoppedMaxTurns, "stopped_max_turns", 2),
+            (Status::StoppedMaxCost, "stopped_max_cost", 2),
+            (Status::StoppedRefusal, "stopped_refusal", 2),
+            (Status::Interrupted, "interrupted", 130),
+        ];
+        for (s, name, code) in all {
+            assert_eq!((s.as_str(), s.exit_code(), s.to_string()), (name, code, name.to_string()));
+        }
+    }
+
+    #[test]
+    fn progress_reminders_wait_for_silence_and_stop_after_three() {
+        let mut r = Reminder::new();
+        assert_eq!(r.note(), None, "nothing to remind about yet");
+        for round in 0..4 {
+            for _ in 0..5 {
+                r.observe("");
+            }
+            let expected = if round < 3 { Some(REMINDER) } else { None };
+            assert_eq!(r.note(), expected, "round {round}");
+        }
     }
 }

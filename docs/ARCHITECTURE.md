@@ -42,10 +42,10 @@ Contents
 ## 2. System overview
 
 ```
-             ┌──────────────── front ends ────────────────┐
-  keyboard → │ repl.rs (chat)  │ main.rs (-p)  │ acp.rs  │ web.rs │ ← editor / browser
-             └────────┬───────────────┬────────────┬─────────┘
-                      │ submit()      │            │      events (ui::Event) ↑
+             ┌──────────────── front ends ─────────────────────────────────┐
+  keyboard → │ repl/ (chat) │ main.rs (-p) │ acp.rs │ web.rs │ subagent.rs │ ← editor / browser
+             └────────┬───────────────┬────────────┬───────────────────────┘
+                      │  app::open_session · app::submit · app::add_context   events (ui::Event) ↑
                       ▼               ▼            ▼
              ┌──────────────────── agent.rs ─────────────────────┐
              │  turn loop · retries · compaction · accounting    │
@@ -57,7 +57,11 @@ Contents
          chat.rs               hooks.rs          meta.json, journal
                                sandbox.rs      trace.rs (outside session)
                                snapshots.rs (via submit)
+       retry.rs (policy)
 ```
+
+`main.rs` is the only file of the binary; everything else is the `flash` library (`lib.rs`), so the integration
+tests in `tests/` drive the same code. Dependencies point down only: a block never imports a front end.
 
 Process model:
 
@@ -73,16 +77,20 @@ Process model:
 
 | File | Lines | Responsibility |
 |---|---|---|
-| `main.rs` | 580 | argument parsing, subcommand dispatch, `start_session_with`, `submit`, `add_context`, `flash sub`, Ctrl+C |
-| `agent.rs` | 980 | the loop (`run_turn`), model calls with retries, accounting, compaction driver, permission gate, inbox |
+| `main.rs` | 370 | the binary: argument parsing (a `Parsed` value, no exits inside), session choice, subcommand dispatch, `-p`, Ctrl+C |
+| `lib.rs` | 40 | the module tree and its layering |
+| `app.rs` | 140 | the application layer every front end shares: `open_session(Launch)`, `submit`, `add_context`, config precedence |
+| `subagent.rs` | 210 | `flash sub`: inherited settings, read-only restriction, heartbeat file, report to the parent |
+| `agent.rs` | 1100 | the loop (`run_turn` and its phases), model calls, accounting, compaction driver, permission gate, inbox; `Status`, `Interrupted` |
+| `retry.rs` | 180 | `ModelError` and the retry policy as a pure function (`decide`), with its waits |
 | `provider/mod.rs` | 250 | `Provider` trait, `Request`/`Reply`/`Usage`, HTTP POST + SSE reader, key lookup, image loading |
-| `provider/anthropic.rs` | 550 | Messages API: wire format, thinking, cache breakpoints, system notes, streaming assembly |
-| `provider/chat.rs` | 490 | Chat Completions: wire format, reasoning passthrough, effort fields per vendor |
-| `tool.rs` | 260 | bash spec, argument checks, process-group execution, timeout, output capture and truncation |
+| `provider/anthropic.rs` | 590 | Messages API: wire format, thinking, cache breakpoints, system notes; `Assembly` builds a reply from stream events |
+| `provider/chat.rs` | 540 | Chat Completions: wire format, reasoning passthrough, effort fields per vendor; `Assembly` for stream chunks |
+| `tool.rs` | 270 | bash spec, argument checks, process-group execution (`BashRun`), timeout, output capture, `kill_running` |
 | `permissions.rs` | 280 | command classification (auto/ask/yolo), segment parsing, remembered prefixes |
-| `sandbox.rs` | 150 | Seatbelt profile / bubblewrap argv for workspace-write and read-only |
+| `sandbox.rs` | 155 | Seatbelt profile / bubblewrap argv for workspace-write and read-only |
 | `hooks.rs` | 110 | user lifecycle hooks (`pre_bash` can block) |
-| `session.rs` | 270 | session directory, meta, journal, transcript save/load, edit detection, lock |
+| `session.rs` | 350 | session directory, typed meta fields (`Meta`), journal, transcript save/load, edit detection, lock |
 | `compaction.rs` | 270 | cut-point selection, summary prompt, token estimate, overflow detection |
 | `context.rs` | 210 | first-message context block: environment, instructions, skills, MCP, subagents; context windows |
 | `snapshots.rs` | 175 | private git repo per folder; checkpoint, diff, restore |
@@ -90,14 +98,19 @@ Process model:
 | `meter.rs` | 180 | price table, cost, number formatting |
 | `mcp.rs` | 420 | MCP client (stdio, HTTP), `flash mcp` |
 | `commands.rs` | 490 | sessions, trace, stats, models, doctor, check, gc, update, export |
-| `repl.rs` | 1870 | chat: ~45 slash commands, turn handling for both interfaces, approvals, `@`/`!`, diffs, rewind, subagent view |
-| `tui.rs` | 940 | the interface: live area, input editor, menus, subagent rows, footer, banner |
+| `repl.rs` | 600 | chat: start-up, both input loops, context view, rewind, goal, subtasks, diffs, `!command` |
+| `repl/slash.rs` | 940 | the slash-command registry (`COMMANDS`: name, aliases, group, help, arguments, handler) and one handler each |
+| `repl/turn.rs` | 310 | one turn from the chat: worker thread, `Watch`, and a `TurnView` per interface (classic keys, interface events) |
+| `repl/complete.rs` | 140 | Tab completion and the input menu, read from the registry |
+| `repl/mentions.rs` | 135 | `@path` mentions, image detection, clipboard, path helpers |
+| `repl/viewer.rs` | 125 | inside a helper agent's session: replay and follow its journal |
+| `tui.rs` | 970 | the interface: live area, input editor, menus, subagent rows, footer, banner |
 | `keys.rs` | 100 | non-canonical terminal mode, key decoding, restore |
-| `render.rs` | 220 | streaming Markdown to ANSI |
+| `render.rs` | 225 | streaming Markdown to ANSI |
 | `ui.rs` | 320 | `Event` enum, `Display` (terminal output, theme, sink for other front ends) |
-| `acp.rs` | 270 | Agent Client Protocol server |
-| `web.rs`, `web.html` | 210 + 120 | local HTTP server and page |
-| `config.rs` | 110 | defaults, merge, typed accessors, user settings writer |
+| `acp.rs` | 310 | Agent Client Protocol server: one `Server` method per JSON-RPC method |
+| `web.rs`, `web.html` | 210 + 90 | local HTTP server and page |
+| `config.rs` | 160 | defaults, merge, typed accessors, user settings writer |
 
 Dependencies: `ureq` (blocking HTTP, rustls), `serde_json` (with `preserve_order`), `regex`, `sha2`, `libc`, `ctrlc`,
 `rustyline`, `tiny_http`, `anyhow`.
@@ -132,8 +145,8 @@ run_turn
    15. no calls and not cut off → Outcome{done, text}
 ```
 
-Messages enter the session only through `main::submit` (a user message: snapshot, context block on the first
-message, images) or `main::add_context` (`!command` output, no turn). Both save before the turn starts, so an
+Messages enter the session only through `app::submit` (a user message: snapshot, context block on the first
+message, images) or `app::add_context` (`!command` output, no turn). Both save before the turn starts, so an
 interrupted turn never loses the person's message.
 
 `Outcome.status` is one of `done`, `error`, `context_full`, `stopped_max_turns`, `stopped_max_cost`,
@@ -350,7 +363,7 @@ The project's own repository, index and branches are never written.
 
 ## 13. Front ends
 
-All front ends share `start_session_with` and `submit`, and receive `ui::Event`s:
+All front ends share `app::open_session` and `app::submit`, and receive `ui::Event`s:
 `Text`, `Thinking`, `Turn`, `ToolStart`, `ToolEnd`, `Status`, `Retry`, `Edit`, `Info`.
 `Display` prints them on a terminal and forwards them to an optional sink.
 
@@ -364,12 +377,17 @@ crossterm in raw mode with bracketed paste and the keyboard-enhancement protocol
 Shift+Enter). A 90–120 ms tick animates spinners and picks up subagents. The `Display` routes every terminal write
 through `print_above` while the interface is on.
 
-**Classic chat** (`repl.rs`, `--classic`). Input with rustyline: history, emacs or vi keys, a helper for completion (`/commands`, their
+**Classic chat** (`repl.rs`, `repl/turn.rs`, `--classic`). Input with rustyline: history, emacs or vi keys, a helper for completion (`/commands`, their
 arguments, session ids, `@paths`, files) and grey hints. A message goes through `@mention` expansion and image
 detection, then `submit`. The turn runs in `std::thread::scope` on a worker; the main thread switches the terminal
 to non-canonical mode and polls keys every 50 ms: Esc sets the cancel flag and kills the command's group; typed text
-plus Enter goes to `agent.inbox` (or, for `/` and `!` lines, runs after the turn); approval requests arrive on a
-channel and are answered with one key. Messages still queued when the turn ends start the next turn. After the turn,
+plus Enter goes to the agent's inbox (or, for `/` and `!` lines, runs after the turn); approval requests arrive on a
+channel and are answered with one key. Messages still queued when the turn ends start the next turn; after a stopped turn they stay queued. Both
+interfaces share this driver (`Repl::drive`) and differ only in their `TurnView`.
+
+**Slash commands** (`repl/slash.rs`). One table, `COMMANDS`, lists each command with its aliases, help group, help
+text, argument completions and handler (`fn(&mut Repl, &str) -> Result<Flow>`). `/help`, Tab completion, the input
+menu and dispatch all read it, so adding a command is one row and one function. After the turn,
 changed files are listed with a short diff. Replies stream through `render::Markdown`, which emits whole lines.
 
 **Chat features on top of the loop.** `/btw` and `/recap` are one extra request over a copy of the transcript with
@@ -405,6 +423,10 @@ Permission requests go out as `session/request_permission`; responses are routed
 | no connection | retry 5 s, 10 s, 20 s, 40 s, 60 s …, up to `max_retries + 4` |
 | context overflow | compact once and retry, else `context_full` |
 
+The table is `retry::decide` (a pure function, unit-tested); `Agent::call` only carries out its `Decision`. What the
+turn does with an error that was not retried (restore an edited transcript, pair tool calls, strip reasoning, compact)
+is `Agent::recover`.
+
 Every attempt is written to the trace with its outcome. Cancellation is one `AtomicBool` shared by the loop, the SSE
 reader (checked between lines), retry sleeps (checked every 50 ms) and the bash poll loop. A second Ctrl+C restores
 the terminal and exits immediately.
@@ -418,15 +440,22 @@ User-only keys are read directly from `~/.flash/config.json` where they are used
 
 ## 16. Testing
 
-`cargo test` runs 18 unit tests covering: JSON layout parity with Python, transcript edit adoption, middle
-truncation, argument validation, price and name handling, Anthropic note/pairing/wire transforms, chat pairing,
-compaction cut points and overflow detection, snapshot checkpoint/diff/restore, the macOS sandbox (writes outside the
-workspace blocked, read-only enforced), permission classification, Markdown rendering, image detection and
-completion, and the interface's input wrapping and width handling.
+`cargo test` runs 41 tests; `cargo clippy --all-targets` is clean.
 
-End-to-end checks were run against a live gateway: chat driven through a pseudo-terminal (approvals, Esc, queued
-messages, `@`, `!`, diffs, every slash command), `-p` runs, ACP and web clients, compaction with a small threshold,
-subagents in parallel, and a 10-question benchmark against Freehand on the same model.
+- **Unit tests** (37, next to the code): JSON layout parity with Python, transcript edit adoption, typed meta keys
+  cover every field written, middle truncation, argument validation, price and name handling, Anthropic and Chat
+  stream assembly (text, reasoning, tool calls in pieces, cut-off and error streams), wire transforms and pairing, the
+  retry policy, statuses and exit codes, progress reminders, config precedence and typed reads, compaction cut points
+  and overflow detection, snapshot checkpoint/diff/restore, the macOS sandbox, permission classification, Markdown
+  rendering, image detection, completion, the slash-command registry (unique names, aliases, model matching), CLI
+  parsing, subagent setting inheritance, and the interface's input wrapping.
+- **End-to-end** (`tests/cli.rs`, 4): the real binary against a scripted local OpenAI-compatible server: a full
+  tool-call round trip (the command runs, its output reaches the next request, transcript and meta are right), the
+  turn limit (exit 2), a rejected key (exit 1, not retried), and an unknown option.
+
+Manual checks were also run against a live gateway: chat driven through a pseudo-terminal (approvals, Esc, queued
+messages, `@`, `!`, diffs, every slash command), ACP and web clients, compaction with a small threshold, subagents in
+parallel, and a 10-question benchmark against Freehand on the same model.
 
 ## 17. Differences from Freehand
 

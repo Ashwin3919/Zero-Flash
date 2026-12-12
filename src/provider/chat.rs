@@ -73,15 +73,13 @@ fn effort_fields(effort: Option<String>, host: &str, slug: &str) -> Map<String, 
                 out.insert("reasoning_effort".into(), json!(eff));
             }
         }
-    } else if ["o1", "o3", "o4", "gpt-5", "gpt-6", "gemini-2.5", "gemini-3", "gemini-4", "grok-4", "qwen3", "qwen4"]
+    } else if (["o1", "o3", "o4", "gpt-5", "gpt-6", "gemini-2.5", "gemini-3", "gemini-4", "grok-4", "qwen3", "qwen4"]
         .iter()
         .any(|p| slug.starts_with(p))
-        || host.contains("generativelanguage.googleapis.com")
-    {
-        if !(off && host.contains("generativelanguage.googleapis.com")) {
+        || host.contains("generativelanguage.googleapis.com"))
+        && !(off && host.contains("generativelanguage.googleapis.com")) {
             out.insert("reasoning_effort".into(), json!(eff));
         }
-    }
     out
 }
 
@@ -101,11 +99,7 @@ fn normalize_parts(m: &Value, workdir: &std::path::Path, max: u64) -> Value {
                     let src = &p["source"];
                     let url = if src["type"] == "base64" {
                         Some(format!("data:{};base64,{}", src["media_type"].as_str().unwrap_or("image/png"), src["data"].as_str().unwrap_or("")))
-                    } else if let Some(u) = p["image_url"].as_str() {
-                        Some(u.to_string())
-                    } else {
-                        None
-                    };
+                    } else { p["image_url"].as_str().map(|u| u.to_string()) };
                     match (url, path) {
                         (Some(u), _) => json!({"type": "image_url", "image_url": {"url": u}}),
                         (None, Some(path)) => match super::load_image(path, workdir, max) {
@@ -164,7 +158,7 @@ impl Chat {
                         _ => true,
                     };
                     let has_reasoning = REASONING_KEYS.iter().any(|k| truthy(m.get(*k)));
-                    if !truthy(m.get("content")) && !truthy(m.get("tool_calls")) && !(send_reasoning && has_reasoning) {
+                    if !(truthy(m.get("content")) || truthy(m.get("tool_calls")) || send_reasoning && has_reasoning) {
                         continue; // nothing to send (a cut-off reply)
                     }
                     if m.get("content").map(|c| c.is_null()).unwrap_or(true) {
@@ -370,77 +364,101 @@ impl Provider for Chat {
             other => other?,
         };
 
-        let (mut content, mut reasoning) = (String::new(), String::new());
-        let mut model = None;
-        let mut finish: Option<String> = None;
-        let mut calls: BTreeMap<u64, Value> = BTreeMap::new();
-        let mut usage = Value::Null;
-        let mut done = false;
-        let mut refused = false;
+        let mut reply = Assembly::default();
         let on_text = &mut req.on_text;
-        read_sse(stream, req.cancel, |_ev, data| {
-            if data.trim() == "[DONE]" {
-                done = true;
-                return Ok(false);
+        read_sse(stream, req.cancel, |_ev, data| reply.chunk(data, on_text))?;
+        reply.finish()
+    }
+}
+
+/// A Chat Completions reply put together from its stream chunks.
+#[derive(Default)]
+struct Assembly {
+    content: String,
+    reasoning: String,
+    model: Option<String>,
+    finish: Option<String>,
+    calls: BTreeMap<u64, Value>,
+    usage: Value,
+    done: bool,
+    refused: bool,
+}
+
+impl Assembly {
+    /// Take one `data:` payload. Ok(false): the stream is complete.
+    fn chunk(&mut self, data: &str, on_text: &mut dyn FnMut(bool, &str)) -> Result<bool, SendError> {
+        if data.trim() == "[DONE]" {
+            self.done = true;
+            return Ok(false);
+        }
+        let Ok(chunk) = serde_json::from_str::<Value>(data) else { return Ok(true) };
+        if let Some(err) = chunk.get("error").filter(|e| !e.is_null()) {
+            let err = if err.is_object() { err.clone() } else { json!({"message": err.to_string()}) };
+            let code = err.get("code").or(err.get("type")).and_then(|c| c.as_str()).map(String::from);
+            return Err(SendError::Stream { code, body: json!({"error": err}).to_string() });
+        }
+        if let Some(m) = chunk["model"].as_str() {
+            self.model = Some(m.to_string());
+        }
+        if chunk.get("usage").is_some_and(|u| u.is_object()) {
+            self.usage = chunk["usage"].clone();
+        }
+        for choice in chunk["choices"].as_array().into_iter().flatten() {
+            let d = &choice["delta"];
+            self.refused |= d.get("refusal").is_some_and(|r| !r.is_null() && r != "");
+            if let Some(r) = d["reasoning_content"].as_str().or(d["reasoning"].as_str()) {
+                self.reasoning.push_str(r);
+                on_text(true, r);
             }
-            let Ok(chunk) = serde_json::from_str::<Value>(data) else { return Ok(true) };
-            if let Some(err) = chunk.get("error").filter(|e| !e.is_null()) {
-                let err = if err.is_object() { err.clone() } else { json!({"message": err.to_string()}) };
-                let code = err.get("code").or(err.get("type")).and_then(|c| c.as_str()).map(String::from);
-                return Err(SendError::Stream { code, body: json!({"error": err}).to_string() });
+            if let Some(c) = d["content"].as_str() {
+                self.content.push_str(c);
+                on_text(false, c);
             }
-            if let Some(m) = chunk["model"].as_str() {
-                model = Some(m.to_string());
+            for tc in d["tool_calls"].as_array().into_iter().flatten() {
+                self.tool_call_piece(tc);
             }
-            if chunk.get("usage").map(|u| u.is_object()).unwrap_or(false) {
-                usage = chunk["usage"].clone();
+            if let Some(f) = choice["finish_reason"].as_str() {
+                self.finish = Some(f.to_string());
             }
-            for choice in chunk["choices"].as_array().into_iter().flatten() {
-                let d = &choice["delta"];
-                refused |= d.get("refusal").map(|r| !r.is_null() && r != "").unwrap_or(false);
-                if let Some(r) = d["reasoning_content"].as_str().or(d["reasoning"].as_str()) {
-                    reasoning.push_str(r);
-                    on_text(true, r);
+        }
+        Ok(true)
+    }
+
+    /// Tool calls stream in pieces keyed by index: the name and arguments are appended.
+    fn tool_call_piece(&mut self, tc: &Value) {
+        let idx = tc["index"].as_u64().unwrap_or(self.calls.len() as u64);
+        let slot = self
+            .calls
+            .entry(idx)
+            .or_insert_with(|| json!({"id": null, "type": "function", "function": {"name": "", "arguments": ""}}));
+        if let Some(id) = tc["id"].as_str().filter(|s| !s.is_empty()) {
+            slot["id"] = json!(id);
+        }
+        for f in ["name", "arguments"] {
+            if let Some(piece) = tc["function"][f].as_str() {
+                let cur = slot["function"][f].as_str().unwrap_or("").to_string();
+                slot["function"][f] = json!(cur + piece);
+            }
+        }
+        // Keep vendor tool-call fields (e.g. Gemini thought signatures).
+        if let Some(o) = tc.as_object() {
+            for (k, v) in o {
+                if !matches!(k.as_str(), "index" | "id" | "type" | "function") && !v.is_null() {
+                    slot[k] = v.clone();
                 }
-                if let Some(c) = d["content"].as_str() {
-                    content.push_str(c);
-                    on_text(false, c);
-                }
-                for tc in d["tool_calls"].as_array().into_iter().flatten() {
-                    let idx = tc["index"].as_u64().unwrap_or(calls.len() as u64);
-                    let slot = calls.entry(idx).or_insert_with(
-                        || json!({"id": null, "type": "function", "function": {"name": "", "arguments": ""}}),
-                    );
-                    if let Some(id) = tc["id"].as_str().filter(|s| !s.is_empty()) {
-                        slot["id"] = json!(id);
-                    }
-                    for f in ["name", "arguments"] {
-                        if let Some(piece) = tc["function"][f].as_str() {
-                            let cur = slot["function"][f].as_str().unwrap_or("").to_string();
-                            slot["function"][f] = json!(cur + piece);
-                        }
-                    }
-                    // Keep vendor tool-call fields (e.g. Gemini thought signatures).
-                    if let Some(o) = tc.as_object() {
-                        for (k, v) in o {
-                            if !matches!(k.as_str(), "index" | "id" | "type" | "function") && !v.is_null() {
-                                slot[k] = v.clone();
-                            }
-                        }
-                    }
-                }
-                if let Some(f) = choice["finish_reason"].as_str() {
-                    finish = Some(f.to_string());
-                }
             }
-            Ok(true)
-        })?;
-        if !done && finish.is_none() {
+        }
+    }
+
+    fn finish(self) -> Result<Reply, SendError> {
+        if !self.done && self.finish.is_none() {
             return Err(SendError::Interrupted("the stream ended before its final chunk".into()));
         }
-        let mut msg = json!({"role": "assistant", "content": if content.is_empty() && calls.is_empty() { Value::Null } else { json!(content) }});
-        if !calls.is_empty() {
-            let list: Vec<Value> = calls
+        let content = if self.content.is_empty() && self.calls.is_empty() { Value::Null } else { json!(self.content) };
+        let mut msg = json!({"role": "assistant", "content": content});
+        if !self.calls.is_empty() {
+            let list: Vec<Value> = self
+                .calls
                 .into_values()
                 .enumerate()
                 .map(|(n, mut c)| {
@@ -452,16 +470,16 @@ impl Provider for Chat {
                 .collect();
             msg["tool_calls"] = Value::Array(list);
         }
-        if !reasoning.is_empty() {
-            msg["reasoning_content"] = json!(reasoning);
+        if !self.reasoning.is_empty() {
+            msg["reasoning_content"] = json!(self.reasoning);
         }
-        let length = finish.as_deref() == Some("length");
+        let length = self.finish.as_deref() == Some("length");
         Ok(Reply {
             output: msg,
-            usage: Self::usage(&usage),
-            model,
+            usage: Chat::usage(&self.usage),
+            model: self.model,
             incomplete: length.then(|| json!({"reason": "length"})),
-            refusal: refused || finish.as_deref() == Some("content_filter"),
+            refusal: self.refused || self.finish.as_deref() == Some("content_filter"),
         })
     }
 }
@@ -482,5 +500,40 @@ mod tests {
         assert_eq!(p.pair_calls(&mut items, "gone"), 1);
         assert_eq!(items[2]["tool_call_id"], "b");
         assert!(p.open_calls(&items).is_empty());
+    }
+
+    #[test]
+    fn assembles_streamed_text_and_tool_calls() {
+        let chunks = [
+            r#"{"model": "m", "choices": [{"delta": {"reasoning_content": "think"}}]}"#,
+            r#"{"choices": [{"delta": {"content": "ok"}}]}"#,
+            r#"{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "ba", "arguments": "{\"command\""}}]}}]}"#,
+            r#"{"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "sh", "arguments": ": \"ls\"}"}}]}}]}"#,
+            r#"{"choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"name": "bash", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}"#,
+            "[DONE]",
+        ];
+        let mut a = Assembly::default();
+        let mut thinking = String::new();
+        let more: Vec<bool> = chunks.iter().map(|c| a.chunk(c, &mut |t, s| if t { thinking.push_str(s) }).unwrap()).collect();
+        assert_eq!(more, [true, true, true, true, true, false]);
+        let r = a.finish().unwrap();
+        assert_eq!(thinking, "think");
+        assert_eq!(r.output["content"], json!("ok"));
+        assert_eq!(r.output["reasoning_content"], json!("think"));
+        assert_eq!(r.output["tool_calls"][0]["function"], json!({"name": "bash", "arguments": "{\"command\": \"ls\"}"}));
+        assert_eq!(r.output["tool_calls"][1]["id"], json!("call_1"), "a call without an id gets one");
+        assert_eq!(r.model.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn cut_streams_and_errors() {
+        let mut a = Assembly::default();
+        a.chunk(r#"{"choices": [{"delta": {"content": "half"}}]}"#, &mut |_, _| {}).unwrap();
+        assert!(matches!(a.finish(), Err(SendError::Interrupted(_))));
+        let mut a = Assembly::default();
+        assert!(matches!(a.chunk(r#"{"error": {"code": "server_error"}}"#, &mut |_, _| {}), Err(SendError::Stream { .. })));
+        let mut a = Assembly::default();
+        a.chunk(r#"{"choices": [{"delta": {"content": "x"}, "finish_reason": "length"}]}"#, &mut |_, _| {}).unwrap();
+        assert!(a.finish().unwrap().incomplete.is_some());
     }
 }

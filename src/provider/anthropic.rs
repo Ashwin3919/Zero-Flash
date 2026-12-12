@@ -392,103 +392,110 @@ impl Provider for Anthropic {
         req.sent = Some(params.clone());
         let stream = post_stream(req.cfg, &url, &headers, &params)?;
 
-        let mut content: BTreeMap<usize, Value> = BTreeMap::new();
-        let mut partial: BTreeMap<usize, String> = BTreeMap::new();
-        let mut usage = Map::new();
-        let mut model = None;
-        let mut stop: Option<String> = None;
+        let mut reply = Assembly::default();
         let on_text = &mut req.on_text;
         read_sse(stream, req.cancel, |event, data| {
             let Ok(ev) = serde_json::from_str::<Value>(data) else { return Ok(true) };
-            let t = ev.get("type").and_then(|t| t.as_str()).or(event).unwrap_or("");
-            match t {
-                "message_start" => {
-                    model = ev["message"]["model"].as_str().map(String::from);
-                    if let Some(Value::Object(u)) = ev["message"].get("usage") {
-                        usage.extend(u.clone());
-                    }
-                }
-                "content_block_start" => {
-                    let i = ev["index"].as_u64().unwrap_or(0) as usize;
-                    content.insert(i, ev["content_block"].clone());
-                }
-                "content_block_delta" => {
-                    let i = ev["index"].as_u64().unwrap_or(0) as usize;
-                    let d = &ev["delta"];
-                    let Some(b) = content.get_mut(&i) else { return Ok(true) };
-                    let mut append = |field: &str, piece: &str| {
-                        let cur = b.get(field).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                        b[field] = json!(cur + piece);
-                    };
-                    match d["type"].as_str().unwrap_or("") {
-                        "text_delta" => {
-                            let s = d["text"].as_str().unwrap_or("");
-                            append("text", s);
-                            on_text(false, s);
-                        }
-                        "thinking_delta" => {
-                            let s = d["thinking"].as_str().unwrap_or("");
-                            append("thinking", s);
-                            on_text(true, s);
-                        }
-                        "signature_delta" => append("signature", d["signature"].as_str().unwrap_or("")),
-                        "input_json_delta" => partial.entry(i).or_default().push_str(d["partial_json"].as_str().unwrap_or("")),
-                        "citations_delta" => {
-                            if let Some(c) = d.get("citation") {
-                                let mut list = b.get("citations").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-                                list.push(c.clone());
-                                b["citations"] = Value::Array(list);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                "content_block_stop" => {
-                    let i = ev["index"].as_u64().unwrap_or(0) as usize;
-                    if let (Some(b), Some(js)) = (content.get_mut(&i), partial.remove(&i)) {
-                        // A cut-off input stays as text: the call is then reported invalid instead of run.
-                        b["input"] = if js.trim().is_empty() {
-                            json!({})
-                        } else {
-                            serde_json::from_str(&js).unwrap_or(Value::String(js))
-                        };
-                    }
-                }
-                "message_delta" => {
-                    if let Some(s) = ev["delta"]["stop_reason"].as_str() {
-                        stop = Some(s.to_string());
-                    }
-                    if let Some(Value::Object(u)) = ev.get("usage") {
-                        for (k, v) in u {
-                            if !v.is_null() {
-                                usage.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                }
-                "message_stop" => return Ok(false),
-                "error" => {
-                    let err = ev.get("error").cloned().unwrap_or(ev.clone());
-                    let code = err.get("type").and_then(|c| c.as_str()).map(String::from);
-                    return Err(SendError::Stream { code, body: json!({"error": err}).to_string() });
-                }
-                _ => {}
-            }
-            Ok(true)
+            reply.event(event, &ev, on_text)
         })?;
-        let Some(stop) = stop else {
-            return Err(SendError::Interrupted("the stream ended before message_stop (no stop_reason)".into()));
-        };
+        let reply = reply.finish()?;
         self.request_ends.push(n_messages);
         if self.request_ends.len() > 3 {
             self.request_ends.remove(0);
         }
-        let g = |k: &str| usage.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        Ok(reply)
+    }
+}
+
+/// A Messages API reply put together from its stream events.
+#[derive(Default)]
+struct Assembly {
+    content: BTreeMap<usize, Value>,
+    /// Tool inputs arrive as JSON text in pieces; parsed when the block stops.
+    partial: BTreeMap<usize, String>,
+    usage: Map<String, Value>,
+    model: Option<String>,
+    stop: Option<String>,
+}
+
+impl Assembly {
+    /// Take one event. Ok(false): the message is complete.
+    fn event(&mut self, name: Option<&str>, ev: &Value, on_text: &mut dyn FnMut(bool, &str)) -> Result<bool, SendError> {
+        let index = || ev["index"].as_u64().unwrap_or(0) as usize;
+        match ev.get("type").and_then(|t| t.as_str()).or(name).unwrap_or("") {
+            "message_start" => {
+                self.model = ev["message"]["model"].as_str().map(String::from);
+                if let Some(Value::Object(u)) = ev["message"].get("usage") {
+                    self.usage.extend(u.clone());
+                }
+            }
+            "content_block_start" => {
+                self.content.insert(index(), ev["content_block"].clone());
+            }
+            "content_block_delta" => self.delta(index(), &ev["delta"], on_text),
+            "content_block_stop" => {
+                let i = index();
+                if let (Some(b), Some(js)) = (self.content.get_mut(&i), self.partial.remove(&i)) {
+                    // A cut-off input stays as text: the call is then reported invalid instead of run.
+                    b["input"] = if js.trim().is_empty() { json!({}) } else { serde_json::from_str(&js).unwrap_or(Value::String(js)) };
+                }
+            }
+            "message_delta" => {
+                if let Some(s) = ev["delta"]["stop_reason"].as_str() {
+                    self.stop = Some(s.to_string());
+                }
+                if let Some(Value::Object(u)) = ev.get("usage") {
+                    self.usage.extend(u.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())));
+                }
+            }
+            "message_stop" => return Ok(false),
+            "error" => {
+                let err = ev.get("error").cloned().unwrap_or(ev.clone());
+                let code = err.get("type").and_then(|c| c.as_str()).map(String::from);
+                return Err(SendError::Stream { code, body: json!({"error": err}).to_string() });
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    fn delta(&mut self, i: usize, d: &Value, on_text: &mut dyn FnMut(bool, &str)) {
+        let Some(b) = self.content.get_mut(&i) else { return };
+        let mut append = |field: &str, piece: &str| {
+            let cur = b.get(field).and_then(|x| x.as_str()).unwrap_or("").to_string();
+            b[field] = json!(cur + piece);
+        };
+        let text = |k: &str| d[k].as_str().unwrap_or("");
+        match d["type"].as_str().unwrap_or("") {
+            "text_delta" => {
+                append("text", text("text"));
+                on_text(false, text("text"));
+            }
+            "thinking_delta" => {
+                append("thinking", text("thinking"));
+                on_text(true, text("thinking"));
+            }
+            "signature_delta" => append("signature", text("signature")),
+            "input_json_delta" => self.partial.entry(i).or_default().push_str(text("partial_json")),
+            "citations_delta" => {
+                if let Some(c) = d.get("citation") {
+                    let mut list = b.get("citations").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                    list.push(c.clone());
+                    b["citations"] = Value::Array(list);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self) -> Result<Reply, SendError> {
+        let Some(stop) = self.stop else {
+            return Err(SendError::Interrupted("the stream ended before message_stop (no stop_reason)".into()));
+        };
+        let g = |k: &str| self.usage.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
         let (read, written) = (g("cache_read_input_tokens"), g("cache_creation_input_tokens"));
-        let incomplete = matches!(stop.as_str(), "max_tokens" | "model_context_window_exceeded")
-            .then(|| json!({"reason": stop}));
+        let incomplete = matches!(stop.as_str(), "max_tokens" | "model_context_window_exceeded").then(|| json!({"reason": stop}));
         Ok(Reply {
-            output: Value::Array(content.into_values().collect()),
             usage: Usage {
                 input: g("input_tokens") + read + written,
                 cached: read,
@@ -497,7 +504,8 @@ impl Provider for Anthropic {
                 reasoning: 0,
                 cost_usd: None,
             },
-            model,
+            output: Value::Array(self.content.into_values().collect()),
+            model: self.model,
             incomplete,
             refusal: stop == "refusal",
         })
@@ -542,5 +550,41 @@ mod tests {
         let out = Anthropic::joined_results(Anthropic::sendable(&msgs));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["content"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn assembles_a_streamed_reply() {
+        let events = [
+            json!({"type": "message_start", "message": {"model": "m", "usage": {"input_tokens": 10, "cache_read_input_tokens": 90}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hel"}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "lo"}}),
+            json!({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t1", "name": "bash", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"command\": "}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "\"ls\"}"}}),
+            json!({"type": "content_block_stop", "index": 1}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}}),
+        ];
+        let mut a = Assembly::default();
+        let mut streamed = String::new();
+        for ev in &events {
+            assert!(a.event(None, ev, &mut |_, t| streamed.push_str(t)).unwrap());
+        }
+        assert!(!a.event(None, &json!({"type": "message_stop"}), &mut |_, _| {}).unwrap());
+        let r = a.finish().unwrap();
+        assert_eq!(streamed, "hello");
+        assert_eq!(r.output[0]["text"], json!("hello"));
+        assert_eq!(r.output[1]["input"], json!({"command": "ls"}));
+        assert_eq!((r.usage.input, r.usage.cached, r.usage.output), (100, 90, 7));
+        assert_eq!(r.model.as_deref(), Some("m"));
+        assert!(r.incomplete.is_none() && !r.refusal);
+    }
+
+    #[test]
+    fn a_stream_without_a_stop_reason_is_interrupted() {
+        assert!(matches!(Assembly::default().finish(), Err(SendError::Interrupted(_))));
+        let mut a = Assembly::default();
+        let err = a.event(None, &json!({"type": "error", "error": {"type": "overloaded_error"}}), &mut |_, _| {});
+        assert!(matches!(err, Err(SendError::Stream { code: Some(c), .. }) if c == "overloaded_error"));
     }
 }

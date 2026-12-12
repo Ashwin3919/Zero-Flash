@@ -38,9 +38,28 @@ pub fn defaults() -> Map<String, Value> {
 }
 
 #[derive(Clone, Debug)]
-pub struct Config(pub Map<String, Value>);
+pub struct Config(Map<String, Value>);
+
+impl Default for Config {
+    fn default() -> Config {
+        Config(defaults())
+    }
+}
 
 impl Config {
+    pub fn set(&mut self, key: &str, value: Value) {
+        self.0.insert(key.into(), value);
+    }
+    /// Every setting with a value, sorted by name (for /config).
+    pub fn entries(&self) -> Vec<(&String, &Value)> {
+        let mut v: Vec<(&String, &Value)> = self.0.iter().filter(|(k, v)| !v.is_null() && !k.starts_with('_')).collect();
+        v.sort_by(|a, b| a.0.cmp(b.0));
+        v
+    }
+    /// The settings as written to a session's config.json.
+    pub fn to_json(&self) -> Value {
+        Value::Object(self.0.clone())
+    }
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.0.get(key).filter(|v| !v.is_null())
     }
@@ -104,4 +123,37 @@ pub fn save_setting(key: &str, value: Value) -> anyhow::Result<()> {
     std::fs::create_dir_all(flash_home())?;
     crate::session::write_json(&path, &Value::Object(cfg))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_reads_and_merge() {
+        let mut c = Config::default();
+        assert_eq!(c.model(), "claude-opus-5-5");
+        let mut other = Map::new();
+        other.insert("model".into(), json!("m2"));
+        other.insert("_comment".into(), json!("ignored"));
+        other.insert("max_cost_usd".into(), json!("1.5"));
+        other.insert("api_base".into(), json!(""));
+        c.merge(&other);
+        assert_eq!(c.model(), "m2");
+        assert!(c.get("_comment").is_none(), "keys starting with _ are comments");
+        assert_eq!(c.f64("max_cost_usd"), Some(1.5), "numbers given as strings are read");
+        assert_eq!(c.str("api_base"), None, "an empty string is no value");
+        assert_eq!(c.u64("bash_timeout_s"), Some(120));
+        assert!(c.bool("subagents", false));
+        c.set("max_turns", json!(-3));
+        assert_eq!(c.u64("max_turns"), None, "a negative count is no value");
+    }
+
+    #[test]
+    fn entries_are_sorted_and_skip_nulls() {
+        let c = Config::default();
+        let keys: Vec<&String> = c.entries().into_iter().map(|(k, _)| k).collect();
+        assert!(keys.windows(2).all(|w| w[0] <= w[1]));
+        assert!(!keys.iter().any(|k| *k == "api_base"), "null settings are not listed");
+    }
 }

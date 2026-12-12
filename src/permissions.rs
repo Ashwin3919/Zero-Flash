@@ -249,9 +249,9 @@ pub fn asked_prefix(cfg: &Config, cmd: &str, workdir: &Path) -> String {
 mod tests {
     use super::*;
     fn cfg(mode: &str) -> Config {
-        let mut c = Config(crate::config::defaults());
-        c.0.insert("permissions".into(), json!(mode));
-        c.0.insert("deny_commands".into(), json!(["^mkfs"]));
+        let mut c = Config::default();
+        c.set("permissions", json!(mode));
+        c.set("deny_commands", json!(["^mkfs"]));
         c
     }
     #[test]
