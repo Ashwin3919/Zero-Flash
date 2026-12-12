@@ -1,0 +1,93 @@
+//! One bash call: the permission gate (rules, then the person), the pre_bash hook, the sandboxed run, the
+//! post_bash hook, and the journal.
+
+use super::{Agent, Interrupted};
+use crate::hooks;
+use crate::session::Meta;
+use crate::tool::{self, BashError};
+use anyhow::Result;
+use serde_json::{json, Value};
+
+impl Agent {
+    pub(super) fn run_bash(&mut self, args: &Value, k: usize) -> Result<String, Interrupted> {
+        let outfile = self.session.out_dir.join(format!("t{:03}_c{k}.txt", self.session.n(Meta::Turn)));
+        let cmd = args["command"].as_str().unwrap_or("").to_string();
+        let workdir = self.cfg.workdir();
+        self.ui.tool_start(args["description"].as_str().unwrap_or(""), &cmd);
+        let payload = json!({"command": cmd, "cwd": workdir.display().to_string(), "session": self.session.dir.display().to_string()});
+        match crate::permissions::check(&self.cfg, &cmd, &workdir, &self.session_allow) {
+            crate::permissions::Check::Allowed => {}
+            crate::permissions::Check::Denied(why) => {
+                self.session.journal("tool_blocked", json!({"reason": why}));
+                self.ui.tool_end(1, 0.0, false, &format!("refused: {why}"));
+                return Ok(format!("bash: refused: this command {why}; nothing was run"));
+            }
+            crate::permissions::Check::Ask(why) => {
+                let answer = match self.approver.as_mut() {
+                    Some(ask) => ask(&cmd, &why),
+                    None => crate::permissions::Approval::Deny,
+                };
+                if self.cancelled() {
+                    return Err(Interrupted);
+                }
+                match answer {
+                    crate::permissions::Approval::Allow => {
+                        self.session.journal("approved", json!({"command": cmd, "always": false}));
+                    }
+                    crate::permissions::Approval::AllowAlways => {
+                        let p = crate::permissions::asked_prefix(&self.cfg, &cmd, &workdir);
+                        let _ = crate::permissions::remember(&workdir, &p);
+                        self.session_allow.push(p.clone());
+                        self.session.journal("approved", json!({"command": cmd, "always": p}));
+                    }
+                    crate::permissions::Approval::Deny => {
+                        let interactive = self.approver.is_some();
+                        self.session.journal("tool_blocked", json!({"reason": why, "asked": interactive}));
+                        self.ui.tool_end(1, 0.0, false, "not allowed");
+                        return Ok(if interactive {
+                            format!("bash: the person said no to this command ({why}); nothing was run. Respect that: do not reach the same \
+result another way (another command, a script, a different tool). Continue without it, or stop and ask them.")
+                        } else {
+                            format!("bash: this command needs the person's approval ({why}) and nobody can be asked in this run \
+(permissions mode {}); nothing was run. Do not reach the same result another way; finish what you can without it and \
+say in your reply what needs to be run.", crate::permissions::mode(&self.cfg))
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(reason) = hooks::run("pre_bash", payload, &workdir, true) {
+            self.session.journal("tool_blocked", json!({"reason": reason}));
+            self.ui.tool_end(1, 0.0, false, &format!("blocked by hook: {reason}"));
+            return Ok(format!("bash: blocked by hook: {reason}"));
+        }
+        let sandbox = crate::sandbox::Sandbox::from_config(&self.cfg, &workdir, &self.session.dir, self.plan_mode);
+        let r = tool::run_bash(args, &tool::BashRun {
+            default_timeout: self.cfg.u64("bash_timeout_s").unwrap_or(120),
+            workdir: &workdir,
+            outfile: &outfile,
+            session_dir: &self.session.dir,
+            max_chars: self.cfg.u64("tool_output_max_chars").unwrap_or(40000) as usize,
+            cancel: &self.cancel,
+            sandbox: &sandbox,
+        });
+        match r {
+            Ok(o) => {
+                self.session.add(Meta::BashCalls, 1);
+                self.session.journal("tool_result", json!({"tool": "bash", "exit_code": o.exit_code, "killed": o.killed,
+                    "duration_s": (o.duration * 10.0).round() / 10.0, "chars": o.chars, "output": outfile.display().to_string()}));
+                hooks::run("post_bash", json!({"command": cmd, "exit_code": o.exit_code, "duration_s": o.duration,
+                    "session": self.session.dir.display().to_string()}), &workdir, false);
+                self.ui.tool_end(o.exit_code, o.duration, o.killed, &o.text);
+                Ok(o.text)
+            }
+            Err(BashError::Cancelled) => Err(Interrupted),
+            Err(BashError::Usage(msg)) => Ok(msg),
+            Err(BashError::Io(e)) => {
+                let msg = format!("bash: the tool call failed ({e})");
+                self.session.journal("tool_error", json!({"tool": "bash", "error": msg}));
+                Ok(msg)
+            }
+        }
+    }
+}

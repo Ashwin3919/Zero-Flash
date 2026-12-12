@@ -81,7 +81,13 @@ Process model:
 | `lib.rs` | 40 | the module tree and its layering |
 | `app.rs` | 140 | the application layer every front end shares: `open_session(Launch)`, `submit`, `add_context`, config precedence |
 | `subagent.rs` | 210 | `flash sub`: inherited settings, read-only restriction, heartbeat file, report to the parent |
-| `agent.rs` | 1100 | the loop (`run_turn` and its phases), model calls, accounting, compaction driver, permission gate, inbox; `Status`, `Interrupted` |
+| `agent/mod.rs` | 300 | the `Agent`: its transcript, notes, inbox, edits adopted from disk, rewind, resume, finish |
+| `agent/turn.rs` | 330 | the loop (`run_turn` and its phases), error recovery, progress reminders |
+| `agent/model.rs` | 155 | one model call with retries (carrying out `retry::decide`), accounting, side questions |
+| `agent/bash.rs` | 95 | one bash call: permission gate, hooks, sandboxed run, journal |
+| `agent/compact.rs` | 140 | compaction driver |
+| `agent/usage.rs` | 80 | status line, interface footer stats, subagent cost roll-up |
+| `agent/outcome.rs` | 95 | `Status` (names, exit codes), `Outcome`, `Interrupted`, `Fail` |
 | `retry.rs` | 180 | `ModelError` and the retry policy as a pure function (`decide`), with its waits |
 | `provider/mod.rs` | 250 | `Provider` trait, `Request`/`Reply`/`Usage`, HTTP POST + SSE reader, key lookup, image loading |
 | `provider/anthropic.rs` | 590 | Messages API: wire format, thinking, cache breakpoints, system notes; `Assembly` builds a reply from stream events |
@@ -104,7 +110,10 @@ Process model:
 | `repl/complete.rs` | 140 | Tab completion and the input menu, read from the registry |
 | `repl/mentions.rs` | 135 | `@path` mentions, image detection, clipboard, path helpers |
 | `repl/viewer.rs` | 125 | inside a helper agent's session: replay and follow its journal |
-| `tui.rs` | 970 | the interface: live area, input editor, menus, subagent rows, footer, banner |
+| `tui/mod.rs` | 350 | the interface's screen: the one shared `Pane` behind `screen()` (poison-safe), start/stop, printing above the live area, setters, `choose` |
+| `tui/render.rs` | 310 | pure functions from pane state and width to lines: activity rows, approval box, menu, input box, footer; banner |
+| `tui/editor.rs` | 295 | the input box: keys, paste, history, menu and subagent-row selection |
+| `tui/style.rs` | 135 | colours, display width, `fit` (never wider than asked), short forms of numbers and times |
 | `keys.rs` | 100 | non-canonical terminal mode, key decoding, restore |
 | `render.rs` | 225 | streaming Markdown to ANSI |
 | `ui.rs` | 320 | `Event` enum, `Display` (terminal output, theme, sink for other front ends) |
@@ -440,15 +449,17 @@ User-only keys are read directly from `~/.flash/config.json` where they are used
 
 ## 16. Testing
 
-`cargo test` runs 41 tests; `cargo clippy --all-targets` is clean.
+`cargo test` runs 44 tests; `cargo clippy --all-targets` is clean. CI (`.github/workflows/ci.yml`) runs clippy with
+warnings as errors, the tests and a release build on Ubuntu and macOS for every push to main and every pull request.
 
-- **Unit tests** (37, next to the code): JSON layout parity with Python, transcript edit adoption, typed meta keys
+- **Unit tests** (40, next to the code): JSON layout parity with Python, transcript edit adoption, typed meta keys
   cover every field written, middle truncation, argument validation, price and name handling, Anthropic and Chat
   stream assembly (text, reasoning, tool calls in pieces, cut-off and error streams), wire transforms and pairing, the
   retry policy, statuses and exit codes, progress reminders, config precedence and typed reads, compaction cut points
   and overflow detection, snapshot checkpoint/diff/restore, the macOS sandbox, permission classification, Markdown
   rendering, image detection, completion, the slash-command registry (unique names, aliases, model matching), CLI
-  parsing, subagent setting inheritance, and the interface's input wrapping.
+  parsing, subagent setting inheritance, the interface's input wrapping, and its layout (section order, every line
+  narrower than the screen at 30–160 columns, the footer giving up key hints first).
 - **End-to-end** (`tests/cli.rs`, 4): the real binary against a scripted local OpenAI-compatible server: a full
   tool-call round trip (the command runs, its output reaches the next request, transcript and meta are right), the
   turn limit (exit 2), a rejected key (exit 1, not retried), and an unknown option.
