@@ -11,8 +11,6 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-const PROMPT: &str = include_str!("prompt.md");
-
 /// Added to the prompt in an interactive session, as Freehand does.
 const INTERACTIVE: &str = "\n\nThis is an interactive session with a person. A reply without a tool call ends your turn \
 and is shown to them; their next message continues the session.";
@@ -38,9 +36,12 @@ pub fn open_session(launch: &Launch, ui: ui::Display, cancel: Arc<AtomicBool>) -
     s.lock()?;
     let cfg = session_config(&s.dir, launch)?;
     session::write_json(&s.dir.join("config.json"), &cfg.to_json())?;
-    let prompt = session_prompt(&s.dir, launch.interactive)?;
     let workdir = cfg.workdir();
+    let (prompt, waiting) = session_prompt(&s.dir, &workdir, launch.interactive)?;
     let mut agent = Agent::new(s, cfg, &prompt, cancel, ui)?;
+    if let Some(note) = crate::prompts::unapproved_note(&waiting) {
+        agent.ui.info(&note);
+    }
     if launch.resuming {
         agent.resume()?;
     } else {
@@ -82,17 +83,19 @@ fn session_config(dir: &Path, launch: &Launch) -> Result<Config> {
     Ok(cfg)
 }
 
-/// The session's prompt.md (written from the built-in one on first use), plus the interactive note.
-fn session_prompt(dir: &Path, interactive: bool) -> Result<String> {
+/// The session's prompt.md (on first use: this folder's approved prompt, your global one, or the built-in one),
+/// plus the interactive note. Also a folder prompt waiting for approval, to mention once.
+fn session_prompt(dir: &Path, workdir: &Path, interactive: bool) -> Result<(String, Vec<std::path::PathBuf>)> {
     let path = dir.join("prompt.md");
+    let mut waiting = vec![];
     if !path.exists() {
-        std::fs::write(&path, PROMPT)?;
+        waiting = crate::prompts::refresh_session(dir, workdir)?.unapproved;
     }
     let mut prompt = std::fs::read_to_string(&path)?;
     if interactive {
         prompt.push_str(INTERACTIVE);
     }
-    Ok(prompt)
+    Ok((prompt, waiting))
 }
 
 /// The person's message: a snapshot of the files first (for /undo), the context block in front of a session's

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-const SUBCOMMANDS: &[&str] = &["setup", "sub", "sessions", "trace", "stats", "models", "doctor", "check", "gc", "update", "mcp", "acp", "web", "config"];
+const SUBCOMMANDS: &[&str] = &["setup", "sub", "sessions", "trace", "stats", "models", "doctor", "check", "gc", "update", "mcp", "acp", "web", "config", "prompt"];
 
 /// Flags that set one setting to the value that follows them. They also apply after a subcommand.
 const SETTING_FLAGS: &[(&[&str], &str)] = &[
@@ -48,6 +48,7 @@ COMMANDS:
     gc [--older-than DAYS] [--dry-run]     reclaim disk space under ~/.flash
     update                                 rebuild and reinstall flash from its source
     config [list|keys|get|set|unset]       read or change ~/.flash/config.json (flash may change safe keys itself)
+    prompt [show|path [--global]|print]    where the system prompt comes from: this folder's, yours, or built in
     mcp [list|add|remove|tools|call]       MCP servers (the model reaches them through bash)
     acp                                    Agent Client Protocol over stdio, for editors
     web [--port N] [--no-open]             the chat in a browser page (this machine only)
@@ -251,6 +252,7 @@ fn run_subcommand(name: &str, words: &[String], args: Args, cwd: &Path) -> Resul
         "gc" => commands::cmd_gc(words),
         "update" => commands::cmd_update(),
         "config" => flash::selfconfig::cmd_config(words),
+        "prompt" => flash::prompts::cmd(words),
         "mcp" => mcp::cmd(words),
         "acp" => acp::run(args.overrides),
         "web" => {

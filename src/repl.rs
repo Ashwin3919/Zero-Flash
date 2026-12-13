@@ -657,6 +657,28 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         Ok(())
     }
 
+    /// Reopen this session with the prompt in effect now (this folder's, yours, or the built-in one), keeping the
+    /// conversation. Returns where the prompt came from.
+    fn restart(&mut self) -> Result<crate::prompts::Resolved> {
+        idle(&mut self.agent);
+        let dir = self.agent.session.dir.clone();
+        let r = crate::prompts::refresh_session(&dir, &self.agent.cfg.workdir())?;
+        self.agent.session.unlock();
+        match open(&dir, true, &self.overrides, self.cancel.clone()) {
+            Ok(new) => {
+                let (theme, think) = (self.agent.ui.theme, self.agent.ui.show_thinking);
+                self.agent = new;
+                self.agent.ui.theme = theme;
+                self.agent.ui.show_thinking = think;
+                Ok(r)
+            }
+            Err(e) => {
+                self.agent.session.lock()?;
+                Err(e)
+            }
+        }
+    }
+
     fn switch_to(&mut self, dir: &Path, resuming: bool) -> Result<()> {
         idle(&mut self.agent);
         let new = open(dir, resuming, &self.overrides, self.cancel.clone())?;

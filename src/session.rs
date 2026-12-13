@@ -158,6 +158,11 @@ impl Session {
         Ok(())
     }
 
+    /// Let go of the lock, so this process can open the session again (`/restart`).
+    pub fn unlock(&mut self) {
+        self._lock = None;
+    }
+
     pub fn transcript_sha(&self) -> String {
         self.transcript_sha.clone()
     }

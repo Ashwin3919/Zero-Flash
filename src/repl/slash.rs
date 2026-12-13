@@ -109,6 +109,9 @@ pub const COMMANDS: &[Command] = &[
     cmd("Session", "/rename", "give this session a title", rename),
     cmd("Session", "/status", "this session: model, key, folder, context, tokens and cost (also /usage, /session)", status)
         .aka(&["/usage", "/cost", "/stats", "/session"]).listed(&["/usage"]),
+    cmd("Session", "/prompt", "the system prompt: see where it comes from, edit this folder's or yours, approve or reset one", prompt)
+        .args(&["show", "edit", "edit global", "trust", "trust global", "reset", "reset global"]).pick(pick_prompt),
+    cmd("Session", "/restart", "reload this session with the current prompt, keeping the conversation", restart),
     cmd("Session", "/config", "settings: endpoint, key, models, and how flash behaves (/config show · /config KEY=VALUE)", config).aka(&["/settings"]).listed(&["/settings"]),
     cmd("Session", "/quit", "leave (Ctrl+X or Ctrl+D also work; also /exit)", quit).aka(&["/exit", "/q"]).listed(&["/exit"]),
     // Model
@@ -880,6 +883,78 @@ fn memory(r: &mut Repl, arg: &str) -> Result<Flow> {
     Ok(Continue)
 }
 
+fn prompt(r: &mut Repl, arg: &str) -> Result<Flow> {
+    use crate::prompts;
+    let workdir = r.agent.cfg.workdir();
+    let folder = prompts::folder_path(&workdir);
+    match arg.trim() {
+        "" | "show" => {
+            r.say(&format!("this session uses {}", prompts::session_source(&r.agent.session.dir)));
+            let next = prompts::resolve(&workdir);
+            r.say(&format!("a new session here would use {}", next.source.describe()));
+            if let Some(note) = prompts::unapproved_note(&next.unapproved) {
+                r.say(&note);
+            }
+            r.say("/prompt edit (this folder) · /prompt edit global (every folder) · /prompt reset · then /restart");
+        }
+        a @ ("edit" | "edit global") => {
+            let global = a == "edit global";
+            let file = if global { prompts::global_path() } else { folder.clone() };
+            if !file.exists() {
+                if let Some(d) = file.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                std::fs::write(&file, prompts::resolve(&workdir).text)?; // start from what is in effect
+            }
+            let before = std::fs::read_to_string(&file).unwrap_or_default();
+            r.edit_file(&file)?;
+            let after = std::fs::read_to_string(&file).unwrap_or_default();
+            prompts::approve(&workdir, global)?; // the person wrote it
+            r.say(&format!("{} {} · /restart to use it now", if after == before { "kept" } else { "saved" }, file.display()));
+        }
+        a @ ("trust" | "trust global") => {
+            let global = a == "trust global";
+            let file = if global { prompts::global_path() } else { folder.clone() };
+            let Ok(text) = std::fs::read_to_string(&file) else { bail!("there is no prompt at {}", file.display()) };
+            if prompts::approved(&workdir, global) {
+                r.say(&format!("{} is already approved", file.display()));
+                return Ok(Continue);
+            }
+            let shown: String = text.lines().take(40).collect::<Vec<_>>().join("\n");
+            r.say(&format!("{}:\n{shown}{}", file.display(), if text.lines().count() > 40 { "\n…" } else { "" }));
+            if crate::tui::active() {
+                let opts = ["use this prompt".to_string(), "cancel".to_string()];
+                if crate::tui::pick("approve this prompt?", &opts, Some(1), None) != Some(0) {
+                    return Ok(Continue);
+                }
+            }
+            prompts::approve(&workdir, global)?;
+            r.say("approved · /restart to use it now");
+        }
+        a @ ("reset" | "reset global") => {
+            let file = if a == "reset global" { prompts::global_path() } else { folder.clone() };
+            if !file.exists() {
+                r.say(&format!("nothing to reset: {} does not exist", file.display()));
+                return Ok(Continue);
+            }
+            std::fs::remove_file(&file)?;
+            r.say(&format!("removed {} · /restart to use {}", file.display(), prompts::resolve(&workdir).source.describe()));
+        }
+        other => bail!("unknown: /prompt {other} (show, edit, edit global, trust, trust global, reset, reset global)"),
+    }
+    Ok(Continue)
+}
+
+fn restart(r: &mut Repl, _: &str) -> Result<Flow> {
+    let res = r.restart()?;
+    r.say(&format!("restarted with {} · the conversation is kept; the next reply re-reads it once without the cache",
+        res.source.describe()));
+    if let Some(note) = crate::prompts::unapproved_note(&res.unapproved) {
+        r.say(&note);
+    }
+    Ok(Continue)
+}
+
 fn add_dir(r: &mut Repl, arg: &str) -> Result<Flow> {
     let mut dirs = r.agent.cfg.get("extra_dirs").and_then(|d| d.as_array()).cloned().unwrap_or_default();
     if arg.is_empty() && crate::tui::active() {
@@ -1510,6 +1585,12 @@ fn pick_review(_: &Repl) -> Option<Choices> {
         (ASK_BRANCH.into(), "a branch…".into()),
         (ASK_TEXT.into(), "a file or folder…".into()),
     ], current: None })
+}
+
+fn pick_prompt(_: &Repl) -> Option<Choices> {
+    choices("system prompt", &[("show", "where this session's prompt comes from"), ("edit", "this folder's prompt"),
+        ("edit global", "yours, for every folder"), ("trust", "approve this folder's prompt"), ("trust global", "approve yours"), ("reset", "remove this folder's prompt"),
+        ("reset global", "remove yours")], Some("show".into()))
 }
 
 fn pick_memory(_: &Repl) -> Option<Choices> {
