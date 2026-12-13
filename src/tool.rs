@@ -123,6 +123,15 @@ pub struct BashRun<'a> {
     pub sandbox: &'a crate::sandbox::Sandbox,
 }
 
+/// PATH with the folder of the running flash binary in front.
+fn path_with_flash() -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    match std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.display().to_string())) {
+        Some(dir) if path.split(':').next().is_none_or(|p| p != dir) => format!("{dir}:{path}"),
+        _ => path,
+    }
+}
+
 pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
     let BashRun { default_timeout, workdir, outfile, session_dir, max_chars, cancel, sandbox } = *run;
     let cmd = args.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string();
@@ -157,6 +166,7 @@ pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
         .current_dir(workdir)
         .env("FREEHAND_SESSION", session_dir)
         .env("FLASH_SESSION", session_dir)
+        .env("PATH", path_with_flash()) // so `flash config ...` runs this same flash
         .env(if sandbox.mode != crate::sandbox::Mode::Off { "FLASH_SANDBOXED" } else { "FLASH_UNSANDBOXED" }, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::from(f))

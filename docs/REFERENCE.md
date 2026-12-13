@@ -160,6 +160,15 @@ chooses, `Esc` cancels. These are `/model`, `/effort`, `/permissions`, `/sandbox
 Answers: `y` once, `a` always for this project (saved as a prefix such as `git push`), `n` no. In `-p` runs nobody
 can be asked, so such commands are refused. `"deny_commands": ["regex", ...]` blocks patterns in every mode.
 
+**Flash's own settings.** Ask in plain words ("switch to low effort", "use sonnet") and Flash runs
+`flash config set KEY VALUE`. Safe keys (`flash config keys`: model, reasoning_effort, subagent_model, chore_model,
+status_line, parallel_tool_calls, bash_timeout_s, tool_output_max_chars, max_retries) are checked, saved and applied
+to the running session. Every other key is guarded (permissions, deny_commands, sandbox, allow lists, hooks, cost
+caps, provider, ...): changing one through `flash config set`, or writing to a Flash `config.json` any other way,
+asks you first in every mode, `yolo` included, and is never covered by an "always" answer. Guarded changes apply
+from the next session. The check reads the command text; for a hard wall, also run with `--sandbox workspace-write`,
+which keeps `~/.flash/config.json` unwritable (safe-key changes then fail too and need a run without it).
+
 **Sandbox** (`--sandbox`, `/sandbox`, `"sandbox"` in config; off by default)
 
 | Mode | Writes allowed |
