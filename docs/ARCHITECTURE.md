@@ -472,7 +472,7 @@ warnings as errors, the tests and a release build on Ubuntu and macOS for every 
 
 Manual checks were also run against a live gateway: chat driven through a pseudo-terminal (approvals, Esc, queued
 messages, `@`, `!`, diffs, every slash command), ACP and web clients, compaction with a small threshold, subagents in
-parallel, and a 10-question benchmark against Freehand on the same model.
+parallel, and a benchmark against Claude Code on the same model (see [COMPARISON.md](COMPARISON.md)).
 
 ## 17. Differences from Freehand
 

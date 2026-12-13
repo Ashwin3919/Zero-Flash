@@ -1,88 +1,90 @@
-# flash and Freehand
+# flash and Claude Code
 
-flash is a Rust port of [Freehand](https://github.com/microsoft/FreeHand). It keeps Freehand's prompt, bash tool
-and loop, and adds safety, subagents and a richer chat. This page compares the two, as of December 2026 (flash
-0.1.0). "Measured" means we ran it; the rest comes from the code of both projects.
+How flash compares with Claude Code on the same model, repository and tasks, as of December 2026 (flash 0.1.0).
+Everything on this page was measured. Each task was run once per harness.
 
-## What was measured
+## Setup
 
-**Benchmark** (same model `DeepSeek-V4.1-Flash-1017`, effort high, same repository `gemini-cli-exp`, 10 read-only
-questions from simple to tricky, one run each):
+- **Model:** `claude-opus-5-5` at medium effort for both. flash reached it through an OpenAI-compatible gateway;
+  Claude Code connected to Anthropic directly.
+- **Repository:** a small Python ML project (about 500 lines: CLI, cross-validation, submission upload). Each harness
+  got its own clean copy, with no access code, so nothing could reach the real upload service.
+- **Unattended runs:** flash ran with `-p --permissions auto --sandbox workspace-write --no-network`. Claude Code ran
+  with `-p --permission-mode acceptEdits` and an allowlist of read and edit tools, Python, and read-only git commands.
+  A blocked command is denied automatically in headless mode, so it never waits for a person.
+- **Grading:**
+  - Questions were checked against known answers.
+  - Coding tasks were checked with hidden tests that neither harness saw.
+- **Cost:** Claude Code reports its cost. Its numbers fit these per-million-token rates exactly: cache read $0.20,
+  cache write $8, output $20. flash's gateway reports no cost, so flash's tokens are priced at the same rates. Its
+  uncached input is shown as a range, from plain input to cache write.
 
-| | Freehand | flash |
+## Round 1: questions and a small feature
+
+Three questions about the code (which checks block a submission, how the leak-free cross-validation works, and which
+files `resubmit --top 3` uploads in what order), then one task: add a `leaderboard` command with unit tests.
+
+| | flash | Claude Code |
 |---|---|---|
-| Turns | 98 | **86** |
-| Input tokens | 1.21M | **1.11M** |
-| Cost (list price) | $0.0446 | **$0.0430** |
-| Wall time | 405 s | **356 s** |
-| Answer quality | equal | equal |
+| Wall time | **89 s** | 232 s |
+| Turns | **17** | 28 |
+| Input tokens | **90k** (66 % cached) | 695k (83 % cached) |
+| Output tokens | **9.2k** | 10.7k |
+| Cost | **$0.32–0.44** | $1.29 |
+| Answers correct | 3/3 | 3/3 (one minor slip in a side detail) |
+| Hidden tests | 4/4 | 4/4 |
 
-Freehand's results varied by about ±5 % between runs, so the cost difference is within noise. The gap in turns and
-time is clearer.
+## Round 2: two hard tasks in one session
 
-**Footprint** (same task, 3 runs each):
+1. **Bug hunt.** Four bugs were planted across three files, and only the symptoms were described. The harness had to
+   find each root cause, fix it, and add regression tests.
+2. **Refactor and feature**, continuing the same session:
+   - move all log reading into one module that tolerates malformed lines;
+   - add the `leaderboard` command;
+   - add `status --json`;
+   - add tests.
 
-| | Freehand | flash |
+| | flash | Claude Code |
 |---|---|---|
-| Startup | 72 ms | 5 ms |
-| Peak memory (the harness itself) | ~58 MB | ~10 MB |
-| Harness CPU per task | 0.33 s | 0.06–0.15 s |
+| Task 1 time | **46 s** | 659 s (5 commands denied) |
+| Task 2 time | **91 s** | 95 s (nothing denied) |
+| Turns | **14** | 36 |
+| Input tokens | **220k** (85 % cached) | 1.06M (95 % cached) |
+| Output tokens | **15.7k** | 18.2k |
+| Cost | **$0.48–0.62** | $1.01 |
+| Hidden tests | 14/14 | 14/14 |
+| Own tests written | 23 | 26 |
 
-Model latency dominates wall time, so footprint matters most when running many agents in parallel, in small
-containers, or in scripts.
+Both harnesses found the same four root causes and made the same four-line fix.
 
-**Not measured yet:** coding tasks with tests, more than one model, and several runs per task.
+## What the numbers show
 
-## Features
+1. **Quality was equal.** Both passed every hidden test and got every answer right. These tasks didn't separate them.
+2. **Tokens: flash sends 3–8× fewer.** Claude Code starts each run with about 25–38k tokens of system prompt and tool
+   definitions. flash starts with about 2k, and it needs fewer turns.
+3. **Cost: flash is 1.6–4× cheaper.** The gap shrinks on longer tasks. Claude Code's extra context is mostly billed at
+   the cheap cache-read rate, and output tokens, which both harnesses produce in similar amounts, become most of the
+   bill.
+4. **Speed is close when nothing is blocked.** flash was 4–24 % faster on the unblocked runs. The large gaps (4× and
+   14×) came from Claude Code's allowlist: every denied command cost it extra turns spent finding a workaround. flash's
+   sandbox let every command run, inside the working folder only.
 
-✅ has it · ◐ partly · ✗ no
+## Found during the benchmark
 
-| | flash | Freehand |
-|---|---|---|
-| Language | Rust | Python |
-| Tools given to the model | bash only | bash only |
-| Model edits its own context | ✅ | ✅ |
-| Compaction | ✅ | ✅ |
-| Providers | Anthropic, any OpenAI-compatible Chat API | Anthropic, Chat, Responses, Copilot, Vertex |
-| Sign-in (OAuth) | ✗ | ✅ |
-| Saved API keys | ✅ | ✅ |
-| Backup model when the main one fails | ✅ | ✗ |
-| Permission prompts | ✅ | ✗ |
-| OS sandbox | ✅ (opt-in) | ✗ (container advised) |
-| Undo / rewind | ✅ | ✅ |
-| Subagents | ✅ (open them live) | ✗ |
-| Cheaper model for chores | ✅ | ✗ |
-| MCP (via bash) | ✅ | ✅ |
-| Skills, AGENTS.md, hooks | ✅ | ✅ |
-| Editor protocol (ACP) | ✅ | ✅ |
-| Browser interface | ✅ | ✅ |
-| Desktop app | ✗ | ✅ |
-| Chat interface | live area under scrolling output | full-screen |
-| Slash commands | ~45 | 27 |
-| Windows | ✗ | ✗ (WSL) |
+Through the gateway, flash sent no output limit, so the gateway's default of 4,096 tokens cut off a long tool call.
+The partial call was saved with empty arguments, and every later request in that session failed with HTTP 400.
 
-Both share the same prompt, bash tool, transcript format, status line, compaction, context block, session layout,
-snapshots, hooks, MCP, skills, ACP, web interface and trace.
+Both problems are fixed:
+- Claude models reached through a gateway now get the same output limit as the native Anthropic provider.
+- A cut-off tool call is now reported to the model as not run, and saved as valid JSON.
+- Sessions saved before the fix are repaired when sent.
 
-## Where flash is ahead
+Round 2 above was run after the fix.
 
-1. **Speed and footprint.** 5 ms startup and ~10 MB per agent, against 72 ms and ~58 MB.
-2. **Fewer turns** on the benchmark above, with the same answer quality.
-3. **Safety.** Permission prompts and an OS sandbox, while keeping the bash-only design.
-4. **Subagents.** Helpers run in parallel, read-only by default, their cost rolls up into the parent, and you can
-   open a running one and message it.
+## Limits of this comparison
 
-## Where Freehand is ahead
-
-1. **Providers and sign-in.** The OpenAI Responses API, and ChatGPT, Copilot and Vertex sign-in.
-2. **Proof.** Freehand's paper reports results on five benchmarks. flash keeps the same core, so it should inherit
-   them, but this has not been shown yet.
-3. **Maturity.** flash is days old, with one developer and no releases yet.
-4. **Desktop app.** flash has only the terminal and the browser.
-
-## Next steps
-
-1. A coding benchmark with tests (about 10 real tasks, 3 runs each) against Freehand.
-2. Release binaries.
-3. The OpenAI Responses provider.
-4. Sandbox on by default once it has been used on real projects.
+- One run per task. Timing varies between runs, so treat speed differences under about 25 % as noise.
+- One model, one small repository, six tasks.
+- Different network paths: gateway for flash, direct for Claude Code.
+- Claude Code ran with its user's plugins and hooks loaded, which adds to its context. A clean `--bare` run was not
+  measured.

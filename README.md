@@ -72,7 +72,7 @@ flash runs real commands with your permissions.
 
 - [Reference](docs/REFERENCE.md): every chat command, CLI command, config key, and how to add skills, MCP servers and hooks
 - [Architecture](docs/ARCHITECTURE.md): how flash works inside, for people changing the code
-- [Comparison](docs/COMPARISON.md): flash and Freehand side by side, with measurements
+- [Comparison](docs/COMPARISON.md): flash and Claude Code on the same model and tasks: speed, tokens, cost, quality
 
 ## Status
 
