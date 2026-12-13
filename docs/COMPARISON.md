@@ -7,8 +7,7 @@ Everything on this page was measured. Each task was run once per harness.
 
 - **Model:** `claude-opus-5-5` at medium effort for both. flash reached it through an OpenAI-compatible gateway;
   Claude Code connected to Anthropic directly.
-- **Repository:** a small Python ML project (about 500 lines: CLI, cross-validation, submission upload). Each harness
-  got its own clean copy, with no access code, so nothing could reach the real upload service.
+- **Repository:** a small machine-learning project. Each harness got its own clean copy.
 - **Unattended runs:** flash ran with `-p --permissions auto --sandbox workspace-write --no-network`. Claude Code ran
   with `-p --permission-mode acceptEdits` and an allowlist of read and edit tools, Python, and read-only git commands.
   A blocked command is denied automatically in headless mode, so it never waits for a person.
@@ -19,10 +18,9 @@ Everything on this page was measured. Each task was run once per harness.
   cache write $8, output $20. flash's gateway reports no cost, so flash's tokens are priced at the same rates. Its
   uncached input is shown as a range, from plain input to cache write.
 
-## Round 1: questions and a small feature
+## Round 1: medium difficulty
 
-Three questions about the code (which checks block a submission, how the leak-free cross-validation works, and which
-files `resubmit --top 3` uploads in what order), then one task: add a `leaderboard` command with unit tests.
+Three questions about how the code works, then one task: add a small feature with unit tests.
 
 | | flash | Claude Code |
 |---|---|---|
@@ -34,15 +32,11 @@ files `resubmit --top 3` uploads in what order), then one task: add a `leaderboa
 | Answers correct | 3/3 | 3/3 (one minor slip in a side detail) |
 | Hidden tests | 4/4 | 4/4 |
 
-## Round 2: two hard tasks in one session
+## Round 2: hard, two tasks in one session
 
-1. **Bug hunt.** Four bugs were planted across three files, and only the symptoms were described. The harness had to
-   find each root cause, fix it, and add regression tests.
-2. **Refactor and feature**, continuing the same session:
-   - move all log reading into one module that tolerates malformed lines;
-   - add the `leaderboard` command;
-   - add `status --json`;
-   - add tests.
+1. **Debugging.** Several bugs across different files, described only by their symptoms. The harness had to find
+   each root cause, fix it, and add regression tests.
+2. **Refactor and feature**, continuing the same session: restructure shared code, add new commands, and add tests.
 
 | | flash | Claude Code |
 |---|---|---|
@@ -55,7 +49,7 @@ files `resubmit --top 3` uploads in what order), then one task: add a `leaderboa
 | Hidden tests | 14/14 | 14/14 |
 | Own tests written | 23 | 26 |
 
-Both harnesses found the same four root causes and made the same four-line fix.
+Both harnesses found the same root causes and made the same minimal fixes.
 
 ## What the numbers show
 
