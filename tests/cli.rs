@@ -254,3 +254,98 @@ fn uses_a_key_saved_in_keys_json() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(mock.requests()[0]["_auth"], json!("Bearer saved-key-1"));
 }
+
+/// `flash web`'s settings page: read, save a key, list models, refuse bad values, save, and test the connection,
+/// all through the HTTP routes the page uses, against the scripted server.
+#[test]
+fn the_web_settings_page_reads_and_saves_settings() {
+    use std::io::BufRead;
+    let dir = Scratch::new("websettings");
+    let mock = Mock::start(vec![
+        Reply::Status(200, r#"{"data": [{"id": "m2"}, {"id": "m1"}]}"#),
+        answer("OK"),
+    ]);
+    let home = dir.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let cfg_path = home.join("config.json");
+    std::fs::write(&cfg_path, json!({"provider": "openai-chat", "api_base": mock.base, "api_key_env": "FLASH_E2E_KEY",
+                                      "model": "mock"}).to_string()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flash"))
+        .env("FLASH_HOME", &home)
+        .env("FLASH_E2E_KEY", "test-key")
+        .env_remove("FLASH_SESSION")
+        .arg("-C").arg(dir.work())
+        .arg("--session-dir").arg(dir.session())
+        .args(["web", "--no-open"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut first).unwrap();
+    let url = first.split_whitespace().find(|w| w.starts_with("http://")).expect(&first).to_string();
+    let (base, token) = url.split_once("/?t=").unwrap();
+    let (base, token) = (base.to_string(), token.to_string());
+    let call = |method: &str, path: &str, body: Option<Value>| -> (u16, Value) {
+        let req = ureq::request(method, &format!("{base}{path}?t={token}"));
+        let r = match body { Some(b) => req.set("Content-Type", "application/json").send_string(&b.to_string()), None => req.call() };
+        let parse = |resp: ureq::Response| -> Value { serde_json::from_str(&resp.into_string().unwrap_or_default()).unwrap_or(Value::Null) };
+        match r {
+            Ok(resp) => (resp.status(), parse(resp)),
+            Err(ureq::Error::Status(code, resp)) => (code, parse(resp)),
+            Err(e) => panic!("{path}: {e}"),
+        }
+    };
+
+    let page = ureq::get(&url).call().unwrap().into_string().unwrap();
+    assert!(page.contains("Test connection") && !page.contains("__TOKEN__"), "the page carries its token and settings view");
+    assert!(matches!(ureq::get(&format!("{base}/api/settings")).call(), Err(ureq::Error::Status(403, _))), "no token, no settings");
+
+    let (code, s) = call("GET", "/api/settings", None);
+    assert_eq!(code, 200);
+    assert_eq!(s["data"]["current"]["service"], json!("custom"));
+    assert_eq!(s["data"]["current"]["api_base"], json!(mock.base));
+    assert_eq!(s["data"]["current"]["key"]["env"], json!("FLASH_E2E_KEY"));
+
+    let secret = "sk-test-0123456789abcd";
+    let (code, k) = call("POST", "/api/settings/key", Some(json!({"env": "GW_KEY", "key": secret})));
+    assert_eq!(code, 200, "{k}");
+    assert!(!k.to_string().contains(secret), "a saved key is never sent back");
+    assert_eq!(k["data"]["hint"], json!("••••abcd"));
+    let keys = home.join("keys.json");
+    assert_eq!(read_json(&keys)["GW_KEY"], json!(secret));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&keys).unwrap().permissions().mode() & 0o777, 0o600);
+
+    let conn = json!({"service": "custom", "api_base": mock.base, "api_key_env": "FLASH_E2E_KEY"});
+    let (code, m) = call("POST", "/api/settings/models", Some(conn.clone()));
+    assert_eq!(code, 200, "{m}");
+    assert_eq!(m["data"]["models"], json!(["m1", "m2"]));
+
+    let mut good = conn.clone();
+    for (k, v) in [("model", "m2"), ("backup_model", ""), ("chore_model", "m1"), ("reasoning_effort", "low"),
+                   ("permissions", "ask"), ("sandbox", "read-only")] {
+        good[k] = json!(v);
+    }
+    let mut bad = good.clone();
+    bad["sandbox"] = json!("everything");
+    let before = std::fs::read_to_string(&cfg_path).unwrap();
+    let (code, e) = call("POST", "/api/settings", Some(bad));
+    assert_eq!(code, 400);
+    assert!(e["error"].as_str().unwrap().contains("sandbox"), "{e}");
+    assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before, "nothing is written when a value is wrong");
+
+    let (code, _) = call("POST", "/api/settings", Some(good));
+    assert_eq!(code, 200);
+    let saved = read_json(&cfg_path);
+    assert_eq!((saved["model"].clone(), saved["chore_model"].clone(), saved["backup_model"].clone()), (json!("m2"), json!("m1"), Value::Null));
+    assert_eq!((saved["reasoning_effort"].clone(), saved["permissions"].clone(), saved["sandbox"].clone()),
+               (json!("low"), json!("ask"), json!("read-only")));
+
+    let (code, c) = call("POST", "/api/settings/check", Some(json!({})));
+    assert_eq!(code, 200);
+    assert_eq!(c["data"]["ok"], json!(true), "{c}");
+    assert_eq!(mock.requests().last().unwrap()["model"], json!("m2"), "the check uses the saved model");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

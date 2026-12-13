@@ -29,7 +29,7 @@ Run `flash`. The first time, it walks you through setup in about a minute:
 4. a backup model, used automatically when the main one is down or overloaded
 5. a cheap model for chores: compaction, `/commit` messages and subagents
 
-Change it any time with `/config` in a chat, or `flash setup`. Everything is saved in `~/.flash/config.json`, which
+Change it any time with `/config` in a chat, `flash setup`, or the settings page of `flash web`. Everything is saved in `~/.flash/config.json`, which
 you can also edit by hand (all settings: [docs/REFERENCE.md](docs/REFERENCE.md#configuration)).
 
 ```bash

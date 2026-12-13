@@ -218,6 +218,17 @@ fn choose_model(title: &str, listed: &[String], current: Option<String>, none: O
     Ok(Some(items[i].clone()))
 }
 
+/// The services setup offers, for the browser's settings page.
+pub fn services() -> Vec<Value> {
+    SERVICES.iter().map(|s| json!({"id": s.id, "label": s.label, "provider": s.provider, "api_base": s.api_base,
+                                    "key_env": s.key_env})).collect()
+}
+
+/// The id of the service a configuration points at ("anthropic", "openrouter", ..., "custom").
+pub fn service_id(cur: &Config) -> &'static str {
+    SERVICES[current_service(cur)].id
+}
+
 fn current_service(cur: &Config) -> usize {
     let base = cur.str("api_base").unwrap_or_default();
     let id = if cur.str("provider").as_deref().unwrap_or("anthropic") == "anthropic" { "anthropic" }

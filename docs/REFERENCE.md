@@ -43,7 +43,7 @@ Any setting can be overridden per run: `flash -m MODEL --provider P --api-base U
 | `flash sub "QUESTION" [--write]` | a helper agent (the model uses this); read-only unless `--write` |
 | `flash mcp list\|add\|remove\|tools\|call` | manage MCP servers |
 | `flash acp` | Agent Client Protocol over stdio, for editors such as Zed |
-| `flash web [--port N] [--no-open]` | the chat in a browser, on 127.0.0.1 with a one-time token |
+| `flash web [--port N] [--no-open]` | the chat in a browser, on 127.0.0.1 with a one-time token; it also prints a `#settings` link that opens the settings page (service, API key, models, effort, permissions, sandbox, and a connection test), which saves to `~/.flash/config.json` like `flash setup` |
 
 ## Chat keys
 
