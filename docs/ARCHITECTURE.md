@@ -27,7 +27,7 @@ Contents
 
 ## 1. Design principles
 
-- **The model decides.** One tool (`bash`), a ~200-word prompt (`src/prompt.md`, Freehand's, unchanged), no planner,
+- **The model decides.** One tool (`bash`), a ~350-word prompt (`src/prompt.md`: Freehand's, plus short notes on outside services and on changing its own settings), no planner,
   no tool zoo. Features that need the model's cooperation are offered as plain text in its context (skills, MCP,
   subagents), and reached through bash.
 - **The model owns its context.** The transcript is a JSON file the model may edit through bash; the next request
