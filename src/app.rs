@@ -70,10 +70,8 @@ fn session_config(dir: &Path, launch: &Launch) -> Result<Config> {
             user.remove(*k);
         }
         cfg.merge(&user);
-        // interactive sessions get progress updates unless the person turned them off, as in Freehand
-        if launch.interactive && cfg.get("progress_updates").is_none() {
-            cfg.set("progress_updates", json!(true));
-        }
+        // progress updates (a sentence before and during the work) are off unless the person turns them on: the
+        // chat already shows each step as it runs
     }
     cfg.merge(&read_object(&dir.join("config.json")).context("the session's config.json")?);
     cfg.merge(launch.overrides);

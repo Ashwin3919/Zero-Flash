@@ -248,7 +248,7 @@ resume. Command-line flags win over both.
 | `max_retries` | `6` | retries for 429/5xx and broken streams |
 | `stream_idle_timeout_ms` | `300000` | reconnect after this long without data |
 | `status_line` | `true` | append the turn/context/cost line the model sees |
-| `progress_updates` | on in chat | ask the model for short progress updates |
+| `progress_updates` | off | ask the model for a sentence before and during its work (the chat shows each step anyway); flash may turn it on when you ask |
 | `compaction` | `{"enabled": false}` | `threshold_tokens`, `reserve_tokens` (16384), `keep_recent_tokens` (20000); off still compacts at the window edge; `threshold_percent` (30–95) compacts at that % of the window, set with ← → in `/config` or `/compact` |
 | `permissions` | `auto` | `auto`, `ask`, `yolo` |
 | `deny_commands` / `allow_commands` | `[]` | regexes always refused / prefixes never asked about |

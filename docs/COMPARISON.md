@@ -63,18 +63,6 @@ Both harnesses found the same root causes and made the same minimal fixes.
    14×) came from Claude Code's allowlist: every denied command cost it extra turns spent finding a workaround. flash's
    sandbox let every command run, inside the working folder only.
 
-## Found during the benchmark
-
-Through the gateway, flash sent no output limit, so the gateway's default of 4,096 tokens cut off a long tool call.
-The partial call was saved with empty arguments, and every later request in that session failed with HTTP 400.
-
-Both problems are fixed:
-- Claude models reached through a gateway now get the same output limit as the native Anthropic provider.
-- A cut-off tool call is now reported to the model as not run, and saved as valid JSON.
-- Sessions saved before the fix are repaired when sent.
-
-Round 2 above was run after the fix.
-
 ## Limits of this comparison
 
 - One run per task. Timing varies between runs, so treat speed differences under about 25 % as noise.
