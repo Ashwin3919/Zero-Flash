@@ -294,6 +294,13 @@ impl Display {
         self.err(&s);
     }
 
+    /// A warning for the person (not the model), in the warning colour.
+    pub fn caution(&mut self, msg: &str) {
+        self.emit(Event::Info(msg.into()));
+        let s = self.warn(msg);
+        self.err(&s);
+    }
+
     pub fn info(&mut self, msg: &str) {
         self.emit(Event::Info(msg.into()));
         let s = self.dim(msg);

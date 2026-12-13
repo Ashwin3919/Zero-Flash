@@ -20,6 +20,7 @@ enum Row {
     Chores,
     /// A behaviour setting: the command whose picker changes it.
     Command(&'static str),
+    CacheWarning,
 }
 
 const BEHAVIOUR: &[(&str, &str)] = &[
@@ -31,6 +32,15 @@ const BEHAVIOUR: &[(&str, &str)] = &[
     ("Theme", "/theme"),
     ("Vim keys", "/vim"),
 ];
+
+/// After how many replies without a cache read flash warns (0: never).
+fn cache_warning(cfg: &crate::config::Config) -> u64 {
+    match cfg.get("cache_warning") {
+        Some(Value::Bool(false)) => 0,
+        Some(v) => v.as_u64().unwrap_or(4),
+        None => 4,
+    }
+}
 
 impl Repl {
     /// The settings screen; changes are confirmed one line each, and the screen comes back until Esc.
@@ -90,6 +100,11 @@ impl Repl {
             };
             rows.push((Row::Command(cmd), row(name, value)));
         }
+        let cache = match cache_warning(&a.cfg) {
+            0 => "off".to_string(),
+            n => format!("on \x1b[2m(after {n} replies without a cache read)\x1b[0m"),
+        };
+        rows.push((Row::CacheWarning, row("Cache warning", cache)));
         rows
     }
 
@@ -137,6 +152,21 @@ impl Repl {
             }
             Row::Command(c) => {
                 self.command(c)?;
+            }
+            Row::CacheWarning => {
+                let items = [("4".to_string(), "on    \x1b[2mwarn after 4 replies in a row read nothing from the cache\x1b[0m".to_string()),
+                             ("3".to_string(), "on    \x1b[2mwarn after 3\x1b[0m".to_string()),
+                             ("off".to_string(), "off".to_string())];
+                let labels: Vec<String> = items.iter().map(|(_, l)| l.clone()).collect();
+                let cur = match cache_warning(&self.agent.cfg) { 0 => "off".to_string(), n => n.to_string() };
+                let at = items.iter().position(|(v, _)| *v == cur);
+                if let Some(i) = crate::tui::pick("cache warning", &labels, at, at) {
+                    let value = match items[i].0.as_str() { "off" => json!(false), n => json!(n.parse::<u64>().unwrap_or(4)) };
+                    self.agent.cfg.set("cache_warning", value.clone());
+                    self.agent.save_config()?;
+                    save_setting("cache_warning", value)?;
+                    self.say(&format!("cache warning → {}", if items[i].0 == "off" { "off".into() } else { format!("after {} replies", items[i].0) }));
+                }
             }
         }
         Ok(())

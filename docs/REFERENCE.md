@@ -238,6 +238,7 @@ resume. Command-line flags win over both.
 | `tool_output_max_chars` | `40000` | longer output is cut in the middle (full text kept on disk) |
 | `image_max_bytes` | `4000000` | largest attached image |
 | `max_turns` | `1000` | per run |
+| `cache_warning` | `4` | warn after this many replies in a row read nothing from the prompt cache; `false` turns it off (also in `/config`) |
 | `max_cost_usd` | none | stop when the session cost passes this (only works when the service reports costs, e.g. OpenRouter) |
 | `max_retries` | `6` | retries for 429/5xx and broken streams |
 | `stream_idle_timeout_ms` | `300000` | reconnect after this long without data |

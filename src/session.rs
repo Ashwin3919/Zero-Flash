@@ -104,6 +104,7 @@ meta_keys! {
     CompactionUsage => "compaction_usage",
     InboxFileLines => "inbox_file_lines",
     ForkedFrom => "forked_from",
+    CacheMisses => "cache_misses",
 }
 
 pub enum Loaded {

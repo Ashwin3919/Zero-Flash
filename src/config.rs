@@ -20,6 +20,7 @@ pub fn defaults() -> Map<String, Value> {
         "status_line": true,
         "max_turns": 1000,
         "max_cost_usd": null,
+        "cache_warning": 4,
         "context_window": null,
         "send_reasoning": "auto",
         "request_extra": null,

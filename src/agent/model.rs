@@ -44,6 +44,33 @@ impl Agent {
             "reasoning_tokens": u.reasoning, "cost_usd": c.map(|c| (c * 1e6).round() / 1e6),
             "latency_s": (latency * 10.0).round() / 10.0, "incomplete": r.incomplete,
         }));
+        if purpose == "turn" {
+            self.check_cache(cfg, u.input, u.cached);
+        }
+    }
+
+    /// Warn the person when the cache stopped working: `cache_warning` (default on) replies in a row that read
+    /// nothing from it. Off for helper agents and for endpoints on this computer (they rarely report caching).
+    fn check_cache(&mut self, cfg: &Config, input: u64, cached: u64) {
+        let after = match cfg.get("cache_warning") {
+            Some(Value::Bool(false)) => 0,
+            Some(v) => v.as_u64().unwrap_or(4),
+            None => 4,
+        };
+        let base = cfg.str("api_base").unwrap_or_default();
+        let local = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].iter().any(|h| base.contains(h));
+        if after == 0 || local || self.session.flag(Meta::Subagent, false) {
+            return;
+        }
+        let (misses, warn) = meter::cache_check(self.session.n(Meta::CacheMisses), self.session.n(Meta::Turn), input, cached, after);
+        self.session.set(Meta::CacheMisses, json!(misses));
+        if warn {
+            self.ui.caution(&format!(
+                "⚠ cache: no cached tokens read in the last {after} replies — each one pays full price for the whole context. \
+Check your provider's prompt caching. (\"cache_warning\": false in ~/.flash/config.json, or /config, turns this off)"
+            ));
+            self.session.journal("cache_warning", json!({"misses": misses, "input_tokens": input}));
+        }
     }
 
     pub(super) fn sleep(&self, secs: f64) -> bool {
