@@ -130,6 +130,22 @@ fn plain(content: &Value) -> String {
     }
 }
 
+/// Replace tool-call arguments that are not a JSON object (a reply cut off mid-call leaves "" or a fragment)
+/// with "{}", so the message can be sent again. The call itself is reported to the model as not run.
+fn repair_arguments(msg: &mut Value) {
+    let Some(calls) = msg.get_mut("tool_calls").and_then(|c| c.as_array_mut()) else { return };
+    for c in calls {
+        let ok = c["function"]["arguments"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .map(|v| v.is_object())
+            .unwrap_or(false);
+        if !ok && c.get("function").map(|f| f.is_object()).unwrap_or(false) {
+            c["function"]["arguments"] = json!("{}");
+        }
+    }
+}
+
 impl Chat {
     fn body(&self, req: &Request, api_base: &str) -> Value {
         let cfg = req.cfg;
@@ -164,6 +180,7 @@ impl Chat {
                     if m.get("content").map(|c| c.is_null()).unwrap_or(true) {
                         m["content"] = json!("");
                     }
+                    repair_arguments(&mut m); // a transcript saved before this fix may hold cut-off arguments
                     if send_reasoning && fill_empty && truthy(m.get("tool_calls")) && m.get("reasoning_content").is_none() {
                         let r = m.get("reasoning").and_then(|r| r.as_str()).unwrap_or("").to_string();
                         m["reasoning_content"] = json!(r);
@@ -189,7 +206,9 @@ impl Chat {
         if req.tools.is_empty() {
             body.as_object_mut().unwrap().remove("tools");
         }
-        if let Some(n) = cfg.u64("max_output_tokens") {
+        // Claude through a gateway: without a limit the gateway's default (often 4,096) cuts long tool calls.
+        let default_cap = slug.starts_with("claude-").then(|| super::anthropic::default_max_tokens(&slug));
+        if let Some(n) = cfg.u64("max_output_tokens").or(default_cap) {
             let key = if ["o1", "o3", "o4", "gpt-5", "gpt-6"].iter().any(|p| slug.starts_with(p)) {
                 "max_completion_tokens"
             } else {
@@ -322,6 +341,7 @@ impl Provider for Chat {
                 }
             }
         }
+        let cut = reply.incomplete.is_some() || reply.refusal;
         let calls = msg
             .get("tool_calls")
             .and_then(|c| c.as_array())
@@ -331,11 +351,13 @@ impl Provider for Chat {
                         id: c["id"].as_str().unwrap_or("").to_string(),
                         name: c["function"]["name"].as_str().unwrap_or("").to_string(),
                         arguments: c["function"]["arguments"].as_str().filter(|s| !s.is_empty()).unwrap_or("{}").to_string(),
-                        invalid: None,
+                        invalid: cut.then(|| "the response was cut off before this call was complete; it was not run".into()),
                     })
                     .collect()
             })
             .unwrap_or_default();
+        // Keep the transcript sendable: gateways reject a tool call whose arguments are not a JSON object.
+        repair_arguments(&mut msg);
         let text = plain(msg.get("content").unwrap_or(&Value::Null));
         (vec![msg], calls, text)
     }
@@ -535,5 +557,34 @@ mod tests {
         let mut a = Assembly::default();
         a.chunk(r#"{"choices": [{"delta": {"content": "x"}, "finish_reason": "length"}]}"#, &mut |_, _| {}).unwrap();
         assert!(a.finish().unwrap().incomplete.is_some());
+    }
+
+    #[test]
+    fn a_tool_call_cut_off_by_the_output_limit_is_not_run_and_stays_sendable() {
+        let mut a = Assembly::default();
+        a.chunk(r#"{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": "{\"command\": \"cat > f <<EOF"}}]}}]}"#, &mut |_, _| {}).unwrap();
+        a.chunk(r#"{"choices": [{"delta": {}, "finish_reason": "length"}]}"#, &mut |_, _| {}).unwrap();
+        let reply = a.finish().unwrap();
+        let (items, calls, _) = Chat.digest(&reply, false);
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].invalid.is_some(), "a cut-off call must not be run");
+        assert_eq!(items[0]["tool_calls"][0]["function"]["arguments"], json!("{}"), "saved arguments must be valid JSON");
+    }
+
+    #[test]
+    fn repairs_arguments_saved_before_the_fix() {
+        let mut m = json!({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "bash", "arguments": ""}},
+            {"id": "b", "type": "function", "function": {"name": "bash", "arguments": "[1]"}},
+            {"id": "c", "type": "function", "function": {"name": "bash", "arguments": "{\"command\": \"ls\"}"}}]});
+        repair_arguments(&mut m);
+        let args: Vec<&Value> = (0..3).map(|i| &m["tool_calls"][i]["function"]["arguments"]).collect();
+        assert_eq!(args, [&json!("{}"), &json!("{}"), &json!("{\"command\": \"ls\"}")]);
+    }
+
+    #[test]
+    fn claude_through_a_gateway_gets_a_large_output_limit() {
+        assert_eq!(super::super::anthropic::default_max_tokens("claude-opus-5-5"), 128_000);
+        assert_eq!(super::super::anthropic::default_max_tokens("claude-sonnet-4-5"), 64_000);
     }
 }

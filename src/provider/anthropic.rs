@@ -28,6 +28,12 @@ fn claude_name(model: &str) -> &str {
     model.find("claude-").map(|i| &model[i..]).unwrap_or(model)
 }
 
+/// The output limit sent when `max_output_tokens` is unset. Also used for Claude models reached through an
+/// OpenAI-compatible gateway, whose own default (often 4,096) cuts long tool calls short.
+pub fn default_max_tokens(model: &str) -> u64 {
+    if NO_ADAPTIVE_THINKING.iter().any(|p| claude_name(model).starts_with(p)) { 64_000 } else { MAX_TOKENS }
+}
+
 pub fn takes_system(model: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let name = claude_name(model).to_lowercase();
@@ -177,7 +183,7 @@ impl Anthropic {
         let cfg = req.cfg;
         let model = cfg.model();
         let old = NO_ADAPTIVE_THINKING.iter().any(|p| claude_name(&model).starts_with(p));
-        let max_tokens = cfg.u64("max_output_tokens").unwrap_or(if old { 64_000 } else { MAX_TOKENS });
+        let max_tokens = cfg.u64("max_output_tokens").unwrap_or_else(|| default_max_tokens(&model));
         let messages = Self::joined_results(Self::sendable(req.items));
         let max_img = cfg.u64("image_max_bytes").unwrap_or(4_000_000);
         let messages = materialize(messages, &cfg.workdir(), max_img);
