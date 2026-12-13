@@ -4,6 +4,7 @@
 
 mod complete;
 mod mentions;
+mod settings;
 mod slash;
 mod turn;
 mod viewer;
@@ -205,7 +206,7 @@ impl Repl {
 
     fn confirm(&mut self, q: &str) -> bool {
         if crate::tui::active() {
-            return crate::tui::choose(vec![format!("\x1b[1m{q}\x1b[0m"), "[y] yes   [n] no".into()], &['y', 'n']) == 'y';
+            return crate::tui::choose(vec![format!("\x1b[1m{q}\x1b[0m"), "[⏎/y] yes   [esc/n] no".into()], &['y', 'n']) == 'y';
         }
         matches!(self.rl.readline(&format!("{q} [y/N] ")).map(|a| a.trim().to_lowercase()).as_deref(), Ok("y" | "yes"))
     }
@@ -224,51 +225,79 @@ impl Repl {
         r
     }
 
-    /// What fills the context: estimated tokens per kind, as a bar and a list.
-    fn context_view(&self) {
+    /// Every part of the context: (kind, estimated tokens, the item's index in the transcript, a one-line preview).
+    fn context_parts(&self) -> Vec<(&'static str, u64, Option<usize>, String)> {
         use crate::compaction::estimate;
         let a = &self.agent;
-        let mut kinds: Vec<(&str, u64, (u8, u8, u8))> = vec![
-            ("system prompt", estimate(&json!(a.prompt())), (120, 120, 220)),
-            ("tool definition", estimate(&crate::tool::spec("user")), (100, 150, 200)),
+        let line = |s: &str| s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(90).collect::<String>();
+        let mut v = vec![
+            ("system prompt", estimate(&json!(a.prompt())), None, String::new()),
+            ("tool definition", estimate(&crate::tool::spec("user")), None, "bash".to_string()),
         ];
-        let (mut user, mut text, mut calls, mut results, mut thinking, mut notes, mut images) = (0, 0, 0, 0, 0, 0, 0);
-        for m in a.items() {
+        for (i, m) in a.items().iter().enumerate() {
             let role = m["role"].as_str().unwrap_or("");
             if let Some(s) = m["content"].as_str() {
-                let n = estimate(&json!(s));
-                match role {
-                    "tool" => results += n,
-                    "assistant" => text += n,
-                    _ if s.starts_with("[harness]") => notes += n,
-                    "system" => notes += n,
-                    _ => user += n,
-                }
+                let kind = match role {
+                    "tool" => "tool results",
+                    "assistant" => "model replies",
+                    _ if s.starts_with("[harness]") => "harness notes",
+                    "system" => "harness notes",
+                    _ => "your messages",
+                };
+                v.push((kind, estimate(&json!(s)), Some(i), line(s)));
             }
             for b in m["content"].as_array().into_iter().flatten() {
-                let n = estimate(b);
-                match b["type"].as_str().unwrap_or("") {
-                    "tool_use" => calls += n,
-                    "tool_result" => results += n,
-                    "thinking" | "redacted_thinking" => thinking += n,
-                    "image" | "image_url" => images += n,
-                    "text" if b["text"].as_str().unwrap_or("").starts_with("[harness]") => notes += n,
-                    "text" if role == "assistant" => text += n,
-                    _ => user += n,
-                }
+                let text = b["text"].as_str().unwrap_or("");
+                let (kind, preview) = match b["type"].as_str().unwrap_or("") {
+                    "tool_use" => ("tool calls", format!("$ {}", line(b["input"]["command"].as_str().unwrap_or("")))),
+                    "tool_result" => ("tool results", line(&(crate::compaction::text(&b["content"]) + b["content"].as_str().unwrap_or("")))),
+                    "thinking" | "redacted_thinking" => ("reasoning", line(b["thinking"].as_str().unwrap_or(""))),
+                    "image" | "image_url" => ("images", "[image]".to_string()),
+                    "text" if text.starts_with("[harness]") => ("harness notes", line(text)),
+                    "text" if role == "assistant" => ("model replies", line(text)),
+                    _ => ("your messages", line(text)),
+                };
+                v.push((kind, estimate(b), Some(i), preview));
             }
             if let Some(tc) = m.get("tool_calls") {
-                calls += estimate(tc);
+                let cmd = tc[0]["function"]["arguments"].as_str()
+                    .and_then(|a| serde_json::from_str::<Value>(a).ok())
+                    .and_then(|a| a["command"].as_str().map(|c| format!("$ {}", line(c))))
+                    .unwrap_or_default();
+                v.push(("tool calls", estimate(tc), Some(i), cmd));
             }
             for k in ["reasoning_content", "reasoning"] {
                 if let Some(r) = m.get(k) {
-                    thinking += estimate(r);
+                    v.push(("reasoning", estimate(r), Some(i), line(r.as_str().unwrap_or(""))));
                 }
             }
         }
-        kinds.extend([("your messages", user, (88, 166, 255)), ("model replies", text, (150, 110, 255)), ("tool calls", calls, (240, 190, 90)),
-                      ("tool results", results, (240, 130, 90)), ("reasoning", thinking, (120, 120, 140)), ("harness notes", notes, (90, 180, 140)),
-                      ("images", images, (220, 110, 180))]);
+        v
+    }
+
+    /// Tokens per kind of context, in a fixed order.
+    fn context_kinds(&self) -> Vec<(&'static str, u64)> {
+        let parts = self.context_parts();
+        CONTEXT_KINDS.iter().map(|(k, _)| (*k, parts.iter().filter(|p| p.0 == *k).map(|p| p.1).sum())).collect()
+    }
+
+    /// The largest parts of one kind: where they are in the transcript and how they start.
+    fn context_kind(&self, kind: &str) {
+        let mut parts: Vec<_> = self.context_parts().into_iter().filter(|p| p.0 == kind).collect();
+        parts.sort_by(|a, b| b.1.cmp(&a.1));
+        crate::out!("  {}", self.agent.ui.accent(&format!("{kind}: the largest of {}", parts.len())));
+        for (_, n, i, preview) in parts.iter().take(10) {
+            let at = i.map(|i| format!("item {i}")).unwrap_or_default();
+            crate::out!("  {:>8}  {}  {preview}", crate::meter::commas(*n), self.agent.ui.dim(&format!("{at:<9}")));
+        }
+        self.say("/context edit opens the transcript: remove what is not needed any more · /compact summarizes");
+    }
+
+    /// What fills the context: estimated tokens per kind, as a bar and a list.
+    fn context_view(&self) {
+        let a = &self.agent;
+        let kinds: Vec<(&str, u64, (u8, u8, u8))> = self.context_kinds().into_iter()
+            .zip(CONTEXT_KINDS.iter()).map(|((k, n), (_, c))| (k, n, *c)).collect();
         let total: u64 = kinds.iter().map(|k| k.1).sum::<u64>().max(1);
         let window = a.window();
         let cells = 48usize;
@@ -453,6 +482,15 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         out
     }
 
+    /// The process of a helper agent that is still running, by its session folder.
+    fn running_pid(&self, dir: &str) -> Option<i32> {
+        let running = self.agent.session.state_dir.join("running");
+        std::fs::read_dir(running).ok()?.flatten().find_map(|e| {
+            let v: Value = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice(&b).ok())?;
+            (v["dir"].as_str() == Some(dir) && !v["finished"].is_string()).then(|| v["pid"].as_i64()).flatten().map(|p| p as i32).filter(|p| *p > 0)
+        })
+    }
+
     /// /tasks: this session's helper agents.
     fn tasks_view(&self) {
         let st = &self.agent.session.state_dir;
@@ -509,6 +547,7 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
             if pending.is_none() && !self.later.is_empty() {
                 pending = Some(self.later.remove(0));
             }
+            self.refresh_menu_values();
             let text = match pending.take() {
                 Some(t) => t,
                 None => {
@@ -627,6 +666,19 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         Ok(())
     }
 }
+
+/// The kinds /context counts, in order, with their colour.
+const CONTEXT_KINDS: &[(&str, (u8, u8, u8))] = &[
+    ("system prompt", (120, 120, 220)),
+    ("tool definition", (100, 150, 200)),
+    ("your messages", (88, 166, 255)),
+    ("model replies", (150, 110, 255)),
+    ("tool calls", (240, 190, 90)),
+    ("tool results", (240, 130, 90)),
+    ("reasoning", (120, 120, 140)),
+    ("harness notes", (90, 180, 140)),
+    ("images", (220, 110, 180)),
+];
 
 fn load_history() -> Vec<String> {
     std::fs::read_to_string(crate::config::flash_home().join("history"))

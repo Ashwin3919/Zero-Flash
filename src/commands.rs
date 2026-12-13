@@ -59,7 +59,7 @@ pub fn title(dir: &Path) -> String {
 }
 
 fn cost_of(m: &Value) -> String {
-    if m["cost_known"] == json!(false) { "cost ?".into() } else { format!("${:.2}", m["cost_usd"].as_f64().unwrap_or(0.0)) }
+    if m["cost_known"] == json!(false) || m["model_calls"].as_u64().unwrap_or(0) == 0 { "-".into() } else { format!("${:.2}", m["cost_usd"].as_f64().unwrap_or(0.0)) }
 }
 
 pub fn session_line(d: &Path) -> String {
@@ -267,7 +267,7 @@ pub fn cmd_stats(args: &[String]) -> Result<i32> {
         };
         let g = groups.entry(key).or_default();
         let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
-        for (i, v) in [1.0, n("turn"), n("input_tokens"), n("cached_tokens"), n("output_tokens"), n("cost_usd"), n("tool_calls")].iter().enumerate() {
+        for (i, v) in [1.0, n("turn"), n("input_tokens"), n("cached_tokens"), n("output_tokens"), if m["cost_known"] == json!(false) { 0.0 } else { n("cost_usd") }, n("tool_calls")].iter().enumerate() {
             g[i] += v;
         }
     }
@@ -277,7 +277,7 @@ pub fn cmd_stats(args: &[String]) -> Result<i32> {
     }
     for (k, g) in groups {
         let c = |x: f64| commas(x as u64);
-        println!("  {k}\n    {} sessions · {} turns · {} tool calls\n    input {} (cached {}, {:.0}%) · output {}\n    cost ${:.4} (for models with a known price)",
+        println!("  {k}\n    {} sessions · {} turns · {} tool calls\n    input {} (cached {}, {:.0}%) · output {}\n    cost ${:.4} (only what the service reported)",
             c(g[0]), c(g[1]), c(g[6]), c(g[2]), c(g[3]), if g[2] > 0.0 { g[3] / g[2] * 100.0 } else { 0.0 }, c(g[4]), g[5]);
     }
     Ok(0)
@@ -326,8 +326,7 @@ pub fn cmd_models(args: &[String], overrides: &serde_json::Map<String, Value>) -
     let filter = args.iter().find(|a| !a.starts_with('-')).map(|s| s.to_lowercase());
     for id in ids.iter().filter(|i| filter.as_ref().map(|f| i.to_lowercase().contains(f)).unwrap_or(true)) {
         let mark = if *id == cfg.model() { "  ← default" } else { "" };
-        let price = crate::meter::PRICING.iter().any(|(k, _)| *k == crate::meter::base_model(id));
-        println!("{id}{}{mark}", if price { "  (priced)" } else { "" });
+        println!("{id}{mark}");
     }
     Ok(0)
 }
@@ -372,50 +371,69 @@ pub fn cmd_check(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
 
 // ---- doctor ----------------------------------------------------------------------------------------------------- //
 
-pub fn cmd_doctor(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
-    let mut bad = 0;
-    let mut line = |ok: bool, what: String| {
-        if !ok {
-            bad += 1;
-        }
-        crate::tui::print_above(&format!("{} {what}\n", if ok { "ok  " } else { "FAIL" }));
-    };
+/// One line of `flash doctor`: whether it passed, what was checked, and how to fix it when it did not.
+pub struct Check {
+    pub ok: bool,
+    pub what: String,
+    pub fix: String,
+}
+
+/// The offline checks of `flash doctor`, in order.
+pub fn doctor_checks(overrides: &serde_json::Map<String, Value>) -> Vec<Check> {
+    let mut v = vec![];
+    let mut line = |ok: bool, what: String, fix: &str| v.push(Check { ok, what, fix: fix.to_string() });
     let home = flash_home();
     let cfg_path = home.join("config.json");
     match read_object(&cfg_path) {
-        Ok(_) => line(true, format!("{} is valid JSON", cfg_path.display())),
-        Err(e) => line(false, format!("{}: {e}", cfg_path.display())),
+        Ok(_) => line(true, format!("{} is valid JSON", cfg_path.display()), ""),
+        Err(e) => line(false, format!("{}: {e}", cfg_path.display()),
+            "Fix the JSON in that file by hand (a missing comma or quote is the usual cause), or move it away and run /config to write a new one."),
     }
     let cfg = user_config(overrides);
     let pname = cfg.str("provider").unwrap_or_else(|| "anthropic".into());
     match provider::get(&pname) {
         Ok(p) => {
-            line(true, format!("provider {pname}, model {}", cfg.model()));
+            line(true, format!("provider {pname}, model {}", cfg.model()), "");
             let base = provider::api_base(&cfg, p.as_ref());
-            line(!base.is_empty(), format!("api_base {}", if base.is_empty() { "(not set: openai-chat needs one)" } else { &base }));
+            line(!base.is_empty(), format!("api_base {}", if base.is_empty() { "(not set: openai-chat needs one)" } else { &base }),
+                "Run /config, choose Endpoint, and pick your service (or enter the endpoint's URL).");
             match provider::key_env(&cfg, p.as_ref()) {
-                Some(e) => line(provider::key_value(&e).is_some(), format!("API key {e} {}", provider::key_state(&e))),
-                None => line(true, "no API key variable for this address (sent without a key)".into()),
+                Some(e) => {
+                    let fix = format!("Run /config and choose API key to save it, or set it in your shell: export {e}=…");
+                    line(provider::key_value(&e).is_some(), format!("API key {e} {}", provider::key_state(&e)), &fix)
+                }
+                None => line(true, "no API key variable for this address (sent without a key)".into(), ""),
             }
         }
-        Err(e) => line(false, e.to_string()),
+        Err(e) => line(false, e.to_string(), "Run /config and choose Endpoint: it sets a provider flash knows."),
     }
     for tool in ["bash", "git"] {
         let found = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file())).unwrap_or(false);
-        line(found, format!("{tool} {}", if found { "found" } else { "not found on PATH" }));
+        let fix = format!("Install {tool} (macOS: `xcode-select --install`; Linux: your package manager) and make sure it is on PATH.");
+        line(found, format!("{tool} {}", if found { "found" } else { "not found on PATH" }), &fix);
     }
     let probe = home.join(".doctor-probe");
     let writable = std::fs::create_dir_all(&home).and_then(|_| std::fs::write(&probe, b"x")).is_ok();
     let _ = std::fs::remove_file(&probe);
-    line(writable, format!("{} is writable", home.display()));
+    let fix = format!("Make {} writable by you: `chmod u+rwx {}` (or check who owns it).", home.display(), home.display());
+    line(writable, format!("{} is writable", home.display()), &fix);
     let n = all_sessions().len();
-    line(true, format!("{n} sessions in {}", sessions_dir().display()));
+    line(true, format!("{n} sessions in {}", sessions_dir().display()), "");
     let mcp = crate::mcp::server_names();
-    line(true, format!("MCP servers: {}", if mcp.is_empty() { "none".into() } else { mcp.join(", ") }));
+    line(true, format!("MCP servers: {}", if mcp.is_empty() { "none".into() } else { mcp.join(", ") }), "");
     let hooks = read_object(&cfg_path).ok().and_then(|c| c.get("hooks").cloned());
-    line(true, format!("hooks: {}", hooks.and_then(|h| h.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))).filter(|s| !s.is_empty()).unwrap_or_else(|| "none".into())));
-    let skills = crate::context::skills(&std::env::current_dir()?);
-    line(true, format!("skills here: {}", if skills.is_empty() { "none".into() } else { skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ") }));
+    line(true, format!("hooks: {}", hooks.and_then(|h| h.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))).filter(|s| !s.is_empty()).unwrap_or_else(|| "none".into())), "");
+    let skills = std::env::current_dir().map(|d| crate::context::skills(&d)).unwrap_or_default();
+    line(true, format!("skills here: {}", if skills.is_empty() { "none".into() } else { skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ") }), "");
+    v
+}
+
+pub fn cmd_doctor(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
+    let checks = doctor_checks(overrides);
+    for c in &checks {
+        crate::tui::print_above(&format!("{} {}\n", if c.ok { "ok  " } else { "FAIL" }, c.what));
+    }
+    let bad = checks.iter().filter(|c| !c.ok).count();
     crate::tui::print_above(&format!("{}\n", if bad == 0 { "All checks passed (offline; `flash check` makes one live request)." } else { "Some checks failed." }));
     Ok(if bad == 0 { 0 } else { 1 })
 }

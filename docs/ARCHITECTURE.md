@@ -101,7 +101,7 @@ Process model:
 | `context.rs` | first-message context block: environment, instructions, skills, MCP, subagents; context windows |
 | `snapshots.rs` | private git repo per folder; checkpoint, diff, restore |
 | `trace.rs` | request/response records under `~/.flash/trace/` |
-| `meter.rs` | price table, cost, number formatting |
+| `meter.rs` | the cost the service reports (flash keeps no price list), number formatting |
 | `mcp.rs` | MCP client (stdio, HTTP), `flash mcp` |
 | `commands.rs` | sessions, trace, stats, models, doctor, check, gc, update, export |
 | `repl.rs` | chat: start-up, both input loops, context view, rewind, goal, subtasks, diffs, `!command` |
@@ -144,7 +144,7 @@ run_turn
        │                    unpaired tool call → pair_calls, retry
        │                    reasoning rejected → strip_reasoning, retry
        │                    else → Outcome{error}
-    8. account()                            tokens, cost at the price of the model actually used
+    8. account()                            tokens, and the cost if the service reported one
     9. refusal → Outcome{stopped_refusal}
    10. digest() → (new items, calls, text); empty reply → retry up to 3
    11. for each call: validate args → run_bash (§7) → tool_result item
@@ -342,7 +342,7 @@ Port of Freehand's `compaction.py` (itself adapted from pi-mono, MIT).
   the inbox, and reports only that run's usage to the parent.
 
 `chore_model` is used for compaction summaries, for `/commit` (for that turn only), and as the subagent default.
-Each call is priced with the config it was made with.
+A cost is shown only when the service reported the cost of every call (OpenRouter does; Anthropic does not).
 
 ## 12. Sessions on disk
 

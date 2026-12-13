@@ -21,7 +21,7 @@ numbers, and nothing about your process. Work in the current directory.";
 /// The parent's settings a helper inherits, so it uses the same service and limits.
 const INHERITED: &[&str] = &[
     "provider", "api_base", "api_key_env", "model", "reasoning_effort", "chore_model", "subagent_model",
-    "subagent_max_depth", "deny_commands", "allow_commands", "context_window", "pricing_per_token", "backup_model",
+    "subagent_max_depth", "deny_commands", "allow_commands", "context_window", "backup_model",
 ];
 
 /// How deep in a chain of helpers this process is (0: started by a person).

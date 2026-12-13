@@ -224,13 +224,12 @@ resume. Command-line flags win over both.
 | `reasoning_effort` | `high` | `low` … `max`, `none` |
 | `max_output_tokens` | model max | cap per call |
 | `context_window` | known models | window shown to the model; sets the compaction point |
-| `pricing_per_token` | built-in table | `{"input": …, "cached_input": …, "output": …}` USD per token |
 | `workdir` | current folder | where bash runs |
 | `bash_timeout_s` | `120` | default command timeout |
 | `tool_output_max_chars` | `40000` | longer output is cut in the middle (full text kept on disk) |
 | `image_max_bytes` | `4000000` | largest attached image |
 | `max_turns` | `1000` | per run |
-| `max_cost_usd` | none | stop when the session cost passes this |
+| `max_cost_usd` | none | stop when the session cost passes this (only works when the service reports costs, e.g. OpenRouter) |
 | `max_retries` | `6` | retries for 429/5xx and broken streams |
 | `stream_idle_timeout_ms` | `300000` | reconnect after this long without data |
 | `status_line` | `true` | append the turn/context/cost line the model sees |

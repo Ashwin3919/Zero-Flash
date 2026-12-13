@@ -136,5 +136,5 @@ fn with_context_block(agent: &Agent, text: &str) -> String {
 }
 
 pub fn cost_text(agent: &Agent) -> String {
-    if agent.cost_known() { format!("${:.2}", agent.session.f(Meta::CostUsd)) } else { "cost unknown".into() }
+    if agent.cost_known() { format!("${:.2}", agent.session.f(Meta::CostUsd)) } else { "cost not reported".into() }
 }

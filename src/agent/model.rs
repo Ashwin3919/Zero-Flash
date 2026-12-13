@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 
 impl Agent {
     pub(super) fn account(&mut self, r: &Reply, latency: f64, purpose: &str, cfg: &Config) {
-        // a call the backup model answered is priced as the backup
+        // a call the backup model answered is logged as the backup's
         let backup = if self.on_backup { self.backup_cfg(cfg) } else { None };
         let cfg = backup.as_ref().unwrap_or(cfg);
         let u = &r.usage;
-        let c = meter::cost(meter::price_for(cfg), u);
+        let c = meter::cost(u);
         let s = &mut self.session;
         s.add(Meta::ModelCalls, 1);
         s.add(Meta::InputTokens, u.input);

@@ -32,8 +32,30 @@ pub const CONTEXT_WINDOWS: &[(&str, u64)] = &[
     ("deepseek-v4.1-flash-1017", 256000),
 ];
 
+/// The model's own name without a gateway or provider prefix: gw-gpt-6-astra -> gpt-6-astra.
+pub fn base_model(model: &str) -> String {
+    let name = model.split('@').next().unwrap_or("");
+    let slug = name.rsplit('/').next().unwrap_or("").split(':').next().unwrap_or("");
+    let low = slug.to_lowercase();
+    if CONTEXT_WINDOWS.iter().any(|(k, _)| *k == low) {
+        return low;
+    }
+    for fam in ["claude-", "gemini-", "deepseek-", "kimi-", "qwen", "glm-", "minimax-", "grok-"] {
+        if let Some(i) = low.find(fam) {
+            return low[i..].to_string();
+        }
+    }
+    CONTEXT_WINDOWS
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| low.ends_with(&format!("-{k}")))
+        .max_by_key(|k| k.len())
+        .map(String::from)
+        .unwrap_or_else(|| slug.to_string())
+}
+
 pub fn context_window(model: &str) -> Option<u64> {
-    let bm = crate::meter::base_model(model);
+    let bm = base_model(model);
     CONTEXT_WINDOWS.iter().find(|(k, _)| *k == model || *k == bm).map(|(_, w)| *w)
 }
 
@@ -203,5 +225,16 @@ mod tests {
         assert!(b.starts_with("<context>\n<environment>\ncwd: /tmp\nos: "));
         assert!(b.contains("</environment>\n<subagents>") && b.ends_with("</subagents>\n</context>\n\n"), "{b}");
         assert_eq!(context_window("nebius/x/claude-opus-5-5"), Some(1000000));
+    }
+}
+
+#[cfg(test)]
+mod model_name_tests {
+    use super::*;
+    #[test]
+    fn strips_gateway_prefixes() {
+        assert_eq!(base_model("gw-gpt-6-astra"), "gpt-6-astra");
+        assert_eq!(base_model("my-gateway-claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(base_model("nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017"), "deepseek-v4.1-flash-1017");
     }
 }

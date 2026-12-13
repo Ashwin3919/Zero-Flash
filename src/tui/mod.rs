@@ -403,46 +403,88 @@ pub fn filter_items<'a>(items: &'a [String], query: &str) -> Vec<(usize, &'a str
     }).map(|(i, it)| (i, it.as_str())).collect()
 }
 
-/// Choose one of `items` in the live area: ↑/↓ (PgUp/PgDn) move, typing filters, Enter picks, Esc cancels.
-/// `start`: the item selected at first. Returns the index into `items`.
-pub fn pick(title: &str, items: &[String], start: Option<usize>, mark: Option<usize>) -> Option<usize> {
-    const ROWS: usize = 10;
-    let mut query = String::new();
-    let mut sel = 0usize; // index into the filtered list
-    if let Some(s) = start {
-        sel = s.min(items.len().saturating_sub(1));
+/// An item of a picker that starts with this is a section heading: shown dim, never selected, hidden by a filter.
+pub const HEADING: char = '\u{0}';
+
+fn is_heading(s: &str) -> bool {
+    s.starts_with(HEADING)
+}
+
+/// The rows a picker shows for `query`: everything with no query, else the matching items (no headings).
+fn shown_items<'a>(items: &'a [String], query: &str) -> Vec<(usize, &'a str)> {
+    if query.trim().is_empty() {
+        return items.iter().enumerate().map(|(i, it)| (i, it.as_str())).collect();
     }
+    filter_items(items, query).into_iter().filter(|(_, it)| !is_heading(it)).collect()
+}
+
+/// Move the selection by `by` rows, stepping over headings (back the other way at either end).
+fn step(shown: &[(usize, &str)], sel: usize, by: isize) -> usize {
+    if shown.is_empty() {
+        return 0;
+    }
+    let last = shown.len() as isize - 1;
+    let ok = |i: isize| !is_heading(shown[i as usize].1);
+    let mut i = (sel as isize + by).clamp(0, last);
+    let dir = if by < 0 { -1 } else { 1 };
+    while (0..=last).contains(&i) && !ok(i) {
+        i += dir;
+    }
+    if !(0..=last).contains(&i) {
+        i = (sel as isize).clamp(0, last);
+        while (0..=last).contains(&i) && !ok(i) {
+            i -= dir;
+        }
+    }
+    i.clamp(0, last) as usize
+}
+
+/// Choose one of `items` in the live area: ↑/↓ (PgUp/PgDn) move, typing filters, Enter picks, Esc goes back.
+/// `start`: the item selected at first. Items starting with `HEADING` are section titles. Returns the index into `items`.
+pub fn pick(title: &str, items: &[String], start: Option<usize>, mark: Option<usize>) -> Option<usize> {
+    const ROWS: usize = 12;
+    let mut query = String::new();
+    let mut sel = step(&shown_items(items, ""), start.unwrap_or(0).min(items.len().saturating_sub(1)), 0);
     let answer = loop {
-        let shown = filter_items(items, &query);
+        let shown = shown_items(items, &query);
         sel = sel.min(shown.len().saturating_sub(1));
         let top = sel.saturating_sub(ROWS / 2).min(shown.len().saturating_sub(ROWS));
-        let mut lines = vec![format!("\x1b[1m{title}\x1b[0m  \x1b[2m{} of {}\x1b[0m", shown.len(), items.len()),
+        let choosable = items.iter().filter(|i| !is_heading(i)).count();
+        let found = shown.iter().filter(|(_, i)| !is_heading(i)).count();
+        let mut lines = vec![format!("\x1b[1m{title}\x1b[0m  \x1b[2m{found} of {choosable}\x1b[0m"),
                              format!("filter: {query}\x1b[7m \x1b[0m")];
         for (row, (i, it)) in shown.iter().enumerate().skip(top).take(ROWS) {
+            if is_heading(it) {
+                lines.push(format!("\x1b[2m{}\x1b[0m", it.trim_start_matches(HEADING)));
+                continue;
+            }
             let now = if Some(*i) == mark { "  \x1b[2m← now\x1b[0m" } else { "" };
             lines.push(if row == sel { format!("\x1b[1m› {it}\x1b[0m{now}") } else { format!("  {it}{now}") });
         }
-        if shown.is_empty() {
+        if found == 0 {
             lines.push("\x1b[2m  no match\x1b[0m".into());
         }
-        lines.push("\x1b[2m↑↓ move · type to filter · ⏎ choose · esc cancel\x1b[0m".into());
+        lines.push("\x1b[2m↑↓ move · type to filter · ⏎ choose · esc back\x1b[0m".into());
         set_ask(Some(lines));
         match next_event(Duration::from_millis(100)) {
             Some(Event::Key(KeyEvent { code, modifiers, kind, .. })) if kind != KeyEventKind::Release => match code {
                 KeyCode::Esc => break None,
                 KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => break None,
-                KeyCode::Enter => break shown.get(sel).map(|(i, _)| *i),
-                KeyCode::Up => sel = sel.saturating_sub(1),
-                KeyCode::Down => sel = (sel + 1).min(shown.len().saturating_sub(1)),
-                KeyCode::PageUp => sel = sel.saturating_sub(ROWS),
-                KeyCode::PageDown => sel = (sel + ROWS).min(shown.len().saturating_sub(1)),
+                KeyCode::Enter => match shown.get(sel) {
+                    Some((i, it)) if !is_heading(it) => break Some(*i),
+                    _ => {}
+                },
+                KeyCode::Up => sel = step(&shown, sel, -1),
+                KeyCode::Down => sel = step(&shown, sel, 1),
+                KeyCode::PageUp => sel = step(&shown, sel, -(ROWS as isize)),
+                KeyCode::PageDown => sel = step(&shown, sel, ROWS as isize),
                 KeyCode::Backspace => {
                     query.pop();
-                    sel = 0;
+                    sel = step(&shown_items(items, &query), 0, 0);
                 }
                 KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
                     query.push(c);
-                    sel = 0;
+                    sel = step(&shown_items(items, &query), 0, 0);
                 }
                 _ => {}
             },
@@ -486,5 +528,21 @@ mod pick_tests {
         assert_eq!(filter_items(&items, "FLASH").iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1, 2]);
         assert_eq!(filter_items(&items, "deep flash").iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![2]);
         assert!(filter_items(&items, "gpt").is_empty());
+    }
+
+    #[test]
+    fn headings_are_skipped_and_hidden_by_a_filter() {
+        use super::{shown_items, step, HEADING};
+        let items: Vec<String> = [format!("{HEADING}Connection"), "Endpoint".into(), "Model".into(), format!("{HEADING}Behaviour"), "Effort".into()]
+            .into_iter().collect();
+        let all = shown_items(&items, "");
+        assert_eq!(all.len(), 5);
+        assert_eq!(step(&all, 0, 0), 1, "the first heading is not selected");
+        assert_eq!(step(&all, 2, 1), 4, "down skips the Behaviour heading");
+        assert_eq!(step(&all, 4, -1), 2, "up skips it too");
+        assert_eq!(step(&all, 1, -1), 1, "up at the top stays on the first item");
+        assert_eq!(step(&all, 4, 12), 4, "page down stops at the last item");
+        let f = shown_items(&items, "o");
+        assert!(f.iter().all(|(_, s)| !s.starts_with(HEADING)), "a filter hides headings: {f:?}");
     }
 }

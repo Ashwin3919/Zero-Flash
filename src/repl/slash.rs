@@ -75,60 +75,64 @@ pub const GROUPS: &[&str] = &["Conversation", "Agents", "Project", "Session", "M
 
 pub const COMMANDS: &[Command] = &[
     // Conversation
-    cmd("Conversation", "/diff", "file changes since your last message (/diff all: since the first; /diff PATH: one file)", diff).args(&["all"]),
+    cmd("Conversation", "/diff", "file changes since your last message, since the start, or in one file", diff).args(&["all"]).pick(pick_diff),
     cmd("Conversation", "/undo", "put the files back as they were before your last message", undo),
-    cmd("Conversation", "/copy", "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)", copy).args(&["code", "2", "3"]),
+    cmd("Conversation", "/copy", "copy a reply, or a code block in one, to the clipboard", copy).args(&["code", "2", "3"]).pick(pick_copy),
     cmd("Conversation", "/fork", "copy this conversation into a new session and go on there (also /branch)", fork).aka(&["/branch"]).listed(&["/branch"]),
     cmd("Conversation", "/btw", "a side question: answered right away, even while a turn runs; not added to the conversation", btw),
-    cmd("Conversation", "/rewind", "go back to before one of your messages: the conversation, the files, or both (also /checkpoint)", rewind).aka(&["/checkpoint"]).pick(pick_rewind),
-    cmd("Conversation", "/compact", "summarize older messages now (/compact FOCUS steers the summary)", compact),
-    cmd("Conversation", "/context", "what fills the context, by kind (/context edit: open the transcript in $EDITOR)", context).args(&["edit"]),
+    cmd("Conversation", "/rewind", "go back to before one of your messages: the conversation, the files, or both; an undo further back (also /checkpoint)", rewind).aka(&["/checkpoint"]).pick(pick_rewind),
+    cmd("Conversation", "/compact", "summarize older messages now, optionally with a focus for the summary", compact).pick(pick_compact),
+    cmd("Conversation", "/context", "what fills the context, by kind: look closer at one, or edit the transcript", context).args(&["edit"]),
     cmd("Conversation", "/recap", "a one-line summary of this session", recap),
-    cmd("Conversation", "/focus", "hide tool details: your messages and the answers only (again: show them)", focus),
-    cmd("Conversation", "/thinking", "show the model's reasoning as it streams, or leave it out", thinking).args(&["on", "off"]).pick(pick_thinking),
-    cmd("Conversation", "/export", "save this session as a web page (or Markdown: /export notes.md)", export),
+    cmd("Conversation", "/focus", "hide tool details: your messages and the answers only", focus).args(ON_OFF).pick(pick_focus),
+    cmd("Conversation", "/thinking", "show the model's reasoning as it streams, or leave it out", thinking).args(ON_OFF).pick(pick_thinking),
+    cmd("Conversation", "/export", "save this session as a web page or as Markdown", export).pick(pick_export),
     cmd("Conversation", "/plan", "plan first: the model looks around read-only and proposes steps; you approve before it acts", plan),
-    cmd("Conversation", "/goal", "a standing goal: it keeps working until the goal is met (/goal clear)", goal).args(&["clear"]),
+    cmd("Conversation", "/goal", "a standing goal: it keeps working until the goal is met", goal).args(&["clear"]).pick(pick_goal),
     // Agents
-    cmd("Agents", "/subtask", "a helper agent works on TASK in the background; its answer comes back here (--write to let it edit)", subtask).args(&["--write"]),
-    cmd("Agents", "/tasks", "helper agents of this session: running and finished (also /bashes)", tasks).aka(&["/bashes"]),
-    cmd("Agents", "/enter", "open a helper agent's session: watch it live and message it; esc comes back (also /agents)", enter).aka(&["/agents", "/open"]).pick(pick_enter),
+    cmd("Agents", "/subtask", "a helper agent works on a task in the background; its answer comes back here", subtask).args(&["--write"]),
+    cmd("Agents", "/tasks", "helper agents of this session: open one to watch and message it, or stop it (also /agents, /enter)", tasks)
+        .aka(&["/bashes", "/enter", "/agents", "/open"]).listed(&["/agents"]),
     // Project
     cmd("Project", "/init", "write or improve AGENTS.md: how to build, test and work in this repository", init),
-    cmd("Project", "/commit", "commit the changes with a message the model writes (/commit HINT to steer it)", commit),
+    cmd("Project", "/commit", "commit the changes: the model writes the message, you commit, edit or cancel", commit),
     cmd("Project", "/pr", "push the branch and open a pull request with gh (asks before pushing)", pr),
-    cmd("Project", "/review", "review the current changes for bugs (read-only; /review PATH|BRANCH)", review),
-    cmd("Project", "/security-review", "review the current changes for security problems (read-only)", security_review),
+    cmd("Project", "/review", "review for bugs, read-only: the uncommitted changes, the last commit, a branch or a path", review).pick(pick_review),
+    cmd("Project", "/security-review", "review for security problems, read-only: the same choices as /review", security_review).pick(pick_review),
     cmd("Project", "/memory", "edit AGENTS.md: this project's (default) or yours (/memory user)", memory).args(&["project", "user"]).pick(pick_memory),
-    cmd("Project", "/add-dir", "another folder the model may work in (and write to, with a sandbox)", add_dir),
-    cmd("Project", "/cd", "move this session to another folder, keeping the conversation", cd),
+    cmd("Project", "/add-dir", "another folder the model may work in: browse to it, or type a path", add_dir),
+    cmd("Project", "/cd", "move this session to another folder (a recent one, browse, or a path), keeping the conversation", cd),
     // Session
     cmd("Session", "/new", "start a new session in this directory (also /clear)", new).aka(&["/clear", "/reset"]).listed(&["/clear"]),
-    cmd("Session", "/resume", "switch to an earlier session (/resume ID; no ID lists this folder's)", resume).aka(&["/continue"]).pick(pick_resume),
+    cmd("Session", "/resume", "switch to an earlier session in this folder", resume).aka(&["/continue"]).pick(pick_resume),
     cmd("Session", "/rename", "give this session a title", rename),
-    cmd("Session", "/status", "model, key, context and cost of this session", status),
-    cmd("Session", "/session", "where this session is saved", session),
-    cmd("Session", "/config", "set up your defaults: service, key, main/backup/cheap models (/config show · /config KEY=VALUE for this session)", config).aka(&["/settings"]),
+    cmd("Session", "/status", "this session: model, key, folder, context, tokens and cost (also /usage, /session)", status)
+        .aka(&["/usage", "/cost", "/stats", "/session"]).listed(&["/usage"]),
+    cmd("Session", "/config", "settings: endpoint, key, models, and how flash behaves (/config show · /config KEY=VALUE)", config).aka(&["/settings"]).listed(&["/settings"]),
     cmd("Session", "/quit", "leave (Ctrl+X or Ctrl+D also work; also /exit)", quit).aka(&["/exit", "/q"]).listed(&["/exit"]),
     // Model
-    cmd("Model", "/model", "switch the model: pick from what the service offers (↑↓, type to filter), or /model NAME", model).pick(pick_model),
+    cmd("Model", "/model", "switch the model: pick from what the endpoint offers, or /model NAME", model).pick(pick_model),
     cmd("Model", "/effort", "reasoning effort: low | medium | high | xhigh | max | none", effort).args(EFFORTS).pick(pick_effort),
-    cmd("Model", "/usage", "this session's tokens and cost", status).aka(&["/cost", "/stats"]),
-    cmd("Model", "/chores", "the cheaper model for compaction, /commit and subagents (/chores MODEL, /chores off)", chores).pick(pick_chores),
+    cmd("Model", "/chores", "the cheaper model for compaction, /commit and subagents", chores).pick(pick_chores),
     // Setup
     cmd("Setup", "/permissions", "which commands ask first: auto | ask | yolo; and what is always allowed here", permissions).args(PERMISSION_MODES).pick(pick_permissions),
-    cmd("Setup", "/sandbox", "run bash in a sandbox: off | workspace-write | read-only [network on|off]", sandbox).args(&["off", "workspace-write", "read-only"]).pick(pick_sandbox),
-    cmd("Setup", "/mcp", "your MCP servers and their tools", mcp),
-    cmd("Setup", "/hooks", "your hooks", hooks),
-    cmd("Setup", "/doctor", "check the setup: config, key, tools, folders", doctor),
-    cmd("Setup", "/skills", "the skills a new session here is told about", skills),
+    cmd("Setup", "/sandbox", "run bash in a sandbox: off | workspace-write | read-only, with or without network", sandbox).args(&["off", "workspace-write", "read-only"]).pick(pick_sandbox),
+    cmd("Setup", "/mcp", "your MCP servers: pick one to see its tools", mcp),
+    cmd("Setup", "/hooks", "your hooks: pick one to see what it runs", hooks),
+    cmd("Setup", "/doctor", "check the setup; pick a failed check to see how to fix it", doctor),
+    cmd("Setup", "/skills", "the skills a new session here is told about; pick one for its details", skills),
     cmd("Setup", "/theme", "dark, light or mono colours", theme).args(&["dark", "light", "mono"]).pick(pick_theme),
-    cmd("Setup", "/vim", "vim keys in the input, or back to the usual ones", vim),
-    cmd("Setup", "/help", "commands and keys", help).aka(&["/?", "/keybindings", "/keys"]),
+    cmd("Setup", "/vim", "vim keys in the input of the classic chat (flash --classic)", vim).args(ON_OFF).pick(pick_vim),
+    cmd("Setup", "/help", "every command, searchable: ⏎ runs one; and the keys", help).aka(&["/?", "/keybindings", "/keys"]),
 ];
 
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "none"];
 const PERMISSION_MODES: &[&str] = &["auto", "ask", "yolo"];
+const ON_OFF: &[&str] = &["on", "off"];
+
+/// Picker values that mean "ask for more next" rather than a value to use.
+const ASK_TEXT: &str = "\u{1}text";
+const ASK_BRANCH: &str = "\u{1}branch";
 
 /// The command a typed name (or alias) runs.
 pub fn find(name: &str) -> Option<&'static Command> {
@@ -150,6 +154,47 @@ pub fn args_for(name: &str) -> &'static [&'static str] {
     find(name).map(|c| c.args).unwrap_or(&[])
 }
 
+/// The commands the menu offers for what is typed after `/`: names that start with it first; a name or alias typed
+/// in full (even one completion does not list) runs its command; three letters or more also match what commands do.
+pub fn menu_matches(typed: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = completion_names().into_iter().filter(|c| c.starts_with(typed)).collect();
+    if let Some(c) = find(typed) {
+        if !out.contains(&typed) && !out.contains(&c.name) {
+            out.insert(0, c.name);
+        }
+    }
+    let q = typed.trim_start_matches('/').to_lowercase();
+    if q.chars().count() >= 3 {
+        for c in COMMANDS {
+            if !out.contains(&c.name) && c.about.to_lowercase().contains(&q) {
+                out.push(c.name);
+            }
+        }
+    }
+    out
+}
+
+/// The setting each command is showing now, for the menu: ("/model", "opus-5-5").
+static MENU_VALUES: std::sync::Mutex<Vec<(&'static str, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// What the menu says about a command: its current value first (when it has one), then what it does.
+pub fn menu_about(name: &str) -> String {
+    let Some(c) = find(name) else { return String::new() };
+    let values = MENU_VALUES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match values.iter().find(|(n, _)| *n == c.name) {
+        Some((_, v)) => format!("\x1b[22m{v}\x1b[2m · {}", c.about),
+        None => c.about.to_string(),
+    }
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { "on" } else { "off" }
+}
+
+fn short_model(m: &str) -> String {
+    m.rsplit('/').next().unwrap_or(m).to_string()
+}
+
 impl Repl {
     /// Run one `/command ARGS` line.
     pub(super) fn command(&mut self, line: &str) -> Result<Flow> {
@@ -165,6 +210,43 @@ impl Repl {
             }
         }
         (c.run)(self, arg)
+    }
+
+    /// Refresh the values the / menu shows next to the commands that hold a setting.
+    pub(super) fn refresh_menu_values(&self) {
+        let a = &self.agent;
+        let mut v: Vec<(&'static str, String)> = vec![
+            ("/model", short_model(&a.cfg.model())),
+            ("/effort", a.cfg.str("reasoning_effort").unwrap_or_default()),
+            ("/chores", a.cfg.str("chore_model").map(|m| short_model(&m)).unwrap_or_else(|| "off".into())),
+            ("/permissions", crate::permissions::mode(&a.cfg)),
+            ("/sandbox", a.cfg.str("sandbox").unwrap_or_else(|| "off".into())),
+            ("/theme", a.ui.theme.name().to_string()),
+            ("/thinking", on_off(a.ui.show_thinking).into()),
+            ("/focus", on_off(a.ui.focus).into()),
+            ("/vim", on_off(self.vim).into()),
+        ];
+        if let Some(g) = a.session.str(Meta::Goal) {
+            v.push(("/goal", g.chars().take(30).collect()));
+        }
+        v.retain(|(_, s)| !s.is_empty());
+        *MENU_VALUES.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = v;
+    }
+
+    /// A choice of one key, in the interface or the classic chat. `y` is also Enter and `n` also Esc.
+    fn choice(&mut self, q: &str, opts: &[(char, &str)]) -> char {
+        let keys: Vec<char> = opts.iter().map(|(k, _)| *k).collect();
+        if crate::tui::active() {
+            let line = opts.iter().map(|(k, l)| match k {
+                'y' => format!("[⏎/y] {l}"),
+                'n' => format!("[esc/n] {l}"),
+                k => format!("[{k}] {l}"),
+            }).collect::<Vec<_>>().join("   ");
+            return crate::tui::choose(vec![format!("\x1b[1m{q}\x1b[0m"), line], &keys);
+        }
+        let line = opts.iter().map(|(k, l)| format!("[{k}] {l}")).collect::<Vec<_>>().join(" ");
+        let a = self.rl.readline(&format!("{q} {line}? ")).unwrap_or_default();
+        a.trim().chars().next().map(|c| c.to_ascii_lowercase()).filter(|c| keys.contains(c)).unwrap_or('n')
     }
 
     /// Run a turn with commands confined to a read-only sandbox.
@@ -192,6 +274,42 @@ impl Repl {
     }
 }
 
+/// Ask for a line of text in the interface: None when cancelled or left empty.
+fn ask_text(title: &str, help: &str, default: &str) -> Option<String> {
+    crate::tui::prompt(title, help, default, false).filter(|s| !s.trim().is_empty())
+}
+
+/// An interface picker over (value, label) rows; the chosen value.
+fn pick_value(title: &str, items: &[(String, String)], current: Option<&str>) -> Option<String> {
+    let labels: Vec<String> = items.iter().map(|(_, l)| l.clone()).collect();
+    let at = current.and_then(|c| items.iter().position(|(v, _)| v == c));
+    crate::tui::pick(title, &labels, at, at).map(|i| items[i].0.clone())
+}
+
+/// Browse folders in the interface, starting at `start`: the chosen folder, or None at Esc.
+fn browse_folder(title: &str, start: &Path) -> Option<PathBuf> {
+    let mut cur = start.to_path_buf();
+    loop {
+        let mut dirs: Vec<String> = std::fs::read_dir(&cur)
+            .map(|d| d.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.starts_with('.')).collect())
+            .unwrap_or_default();
+        dirs.sort_by_key(|d| d.to_lowercase());
+        let mut items = vec![format!("✓ use this folder   \x1b[2m{}\x1b[0m", cur.display()), "↑ ..   \x1b[2mthe folder above\x1b[0m".into(),
+                             "✎ type a path".into()];
+        items.extend(dirs.iter().map(|d| format!("▸ {d}/")));
+        match crate::tui::pick(&format!("{title} · {}", cur.display()), &items, None, None)? {
+            0 => return Some(cur),
+            1 => cur = cur.parent().map(Path::to_path_buf).unwrap_or(cur),
+            2 => {
+                let typed = ask_text("folder", "a path; ~ works", &cur.display().to_string())?;
+                return resolve_dir(&typed).ok().filter(|p| p.is_dir());
+            }
+            k => cur = cur.join(&dirs[k - 3]),
+        }
+    }
+}
+
 /// " Guidance from the person: ARG." when an argument was given.
 fn guidance(arg: &str) -> String {
     if arg.is_empty() { String::new() } else { format!(" Guidance from the person: {arg}.") }
@@ -210,6 +328,7 @@ fn resolve_dir(arg: &str) -> Result<PathBuf> {
 fn diff(r: &mut Repl, arg: &str) -> Result<Flow> {
     let snaps = crate::snapshots::Snapshots::open(&r.agent.cfg.workdir(), &r.agent.session.dir)?;
     let entries = snaps.entries();
+    let arg = if arg == "last" { "" } else { arg };
     let base = if arg == "all" { entries.first() } else { entries.last() };
     let Some(base) = base else {
         r.say("no checkpoint yet: one is taken before each message");
@@ -273,23 +392,33 @@ fn undo(r: &mut Repl, _: &str) -> Result<Flow> {
     }
 }
 
-/// The first fenced code block of a reply, without its info string.
-fn first_code_block(text: &str) -> Option<String> {
-    let block = text.split("```").nth(1)?;
-    Some(block.split_once('\n').map(|(_, rest)| rest).unwrap_or(block).to_string())
+/// The fenced code blocks of a reply, without their info strings.
+fn code_blocks(text: &str) -> Vec<String> {
+    text.split("```").skip(1).step_by(2).map(|b| b.split_once('\n').map(|(_, rest)| rest).unwrap_or(b).to_string()).collect()
+}
+
+/// What /copy takes: "" or N (reply N, 1 = the last), "code" (its first code block), "code N K" (block K of reply N).
+fn copy_target(arg: &str) -> (usize, Option<usize>) {
+    let n = |s: &str| s.parse::<usize>().unwrap_or(1).saturating_sub(1);
+    match arg.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["code"] => (0, Some(0)),
+        ["code", r, k] => (n(r), Some(n(k))),
+        [r] => (n(r), None),
+        _ => (0, None),
+    }
 }
 
 fn copy(r: &mut Repl, arg: &str) -> Result<Flow> {
     let replies = r.agent.replies();
-    let (n, code) = match arg {
-        "code" => (0, true),
-        a => (a.parse::<usize>().unwrap_or(1).saturating_sub(1), false),
-    };
+    let (n, block) = copy_target(arg);
     let Some(text) = replies.get(n) else {
         r.say("no reply to copy");
         return Ok(Continue);
     };
-    let text = if code { first_code_block(text).ok_or_else(|| anyhow!("that reply has no code block"))? } else { text.clone() };
+    let text = match block {
+        Some(k) => code_blocks(text).into_iter().nth(k).ok_or_else(|| anyhow!("that reply has no such code block"))?,
+        None => text.clone(),
+    };
     if copy_to_clipboard(&text) {
         r.say(&format!("copied {} characters", text.chars().count()));
     } else {
@@ -325,10 +454,18 @@ fn side_question(r: &mut Repl, q: &str) {
 }
 
 fn btw(r: &mut Repl, arg: &str) -> Result<Flow> {
-    if arg.is_empty() {
+    let q = if arg.is_empty() && crate::tui::active() {
+        match ask_text("side question", "answered right away; not added to the conversation", "") {
+            Some(q) => q,
+            None => return Ok(Continue),
+        }
+    } else {
+        arg.to_string()
+    };
+    if q.is_empty() {
         bail!("usage: /btw QUESTION");
     }
-    side_question(r, arg);
+    side_question(r, &q);
     Ok(Continue)
 }
 
@@ -343,6 +480,18 @@ fn rewind(r: &mut Repl, arg: &str) -> Result<Flow> {
 }
 
 fn compact(r: &mut Repl, arg: &str) -> Result<Flow> {
+    let focus;
+    let arg = if arg == ASK_TEXT {
+        match ask_text("what should the summary keep?", "e.g. the API design decisions, the failing test", "") {
+            Some(f) => {
+                focus = f;
+                focus.as_str()
+            }
+            None => return Ok(Continue),
+        }
+    } else {
+        arg
+    };
     let before = r.agent.context_tokens();
     match r.agent.compact_with(true, (!arg.is_empty()).then_some(arg)) {
         Ok(true) => r.say(&format!(
@@ -360,8 +509,20 @@ fn compact(r: &mut Repl, arg: &str) -> Result<Flow> {
 }
 
 fn context(r: &mut Repl, arg: &str) -> Result<Flow> {
+    if let Some(kind) = arg.strip_prefix("kind ") {
+        r.context_kind(kind);
+        return Ok(Continue);
+    }
     if arg != "edit" {
         r.context_view();
+        if arg.is_empty() && crate::tui::active() {
+            let mut items: Vec<(String, String)> = r.context_kinds().into_iter().filter(|(_, n)| *n > 0)
+                .map(|(k, n)| (format!("kind {k}"), format!("{k:<16} {:>8} tokens   \x1b[2mshow the largest\x1b[0m", crate::meter::commas(n)))).collect();
+            items.push(("edit".into(), "edit the transcript in $EDITOR".into()));
+            if let Some(v) = pick_value("look closer?", &items, None) {
+                return context(r, &v);
+            }
+        }
         return Ok(Continue);
     }
     r.agent.save()?;
@@ -373,9 +534,13 @@ fn context(r: &mut Repl, arg: &str) -> Result<Flow> {
     Ok(Continue)
 }
 
-fn focus(r: &mut Repl, _: &str) -> Result<Flow> {
-    r.agent.ui.focus = !r.agent.ui.focus;
-    r.say(if r.agent.ui.focus { "focus view: tool details hidden (/focus shows them again)" } else { "tool details shown" });
+fn focus(r: &mut Repl, arg: &str) -> Result<Flow> {
+    r.agent.ui.focus = match arg {
+        "on" => true,
+        "off" => false,
+        _ => !r.agent.ui.focus,
+    };
+    r.say(if r.agent.ui.focus { "focus → on (tool details hidden)" } else { "focus → off (tool details shown)" });
     Ok(Continue)
 }
 
@@ -387,7 +552,7 @@ fn thinking(r: &mut Repl, arg: &str) -> Result<Flow> {
     };
     r.agent.ui.show_thinking = on;
     crate::config::save_setting("show_thinking", json!(on))?;
-    r.say(if on { "reasoning is shown as it streams" } else { "reasoning is left out" });
+    r.say(if on { "thinking → on (reasoning is shown as it streams)" } else { "thinking → off (reasoning is left out)" });
     Ok(Continue)
 }
 
@@ -400,6 +565,18 @@ fn export(r: &mut Repl, arg: &str) -> Result<Flow> {
 }
 
 fn plan(r: &mut Repl, arg: &str) -> Result<Flow> {
+    let task;
+    let arg = if arg.is_empty() && crate::tui::active() {
+        match ask_text("plan what?", "the model looks around read-only and proposes steps; you approve before it acts", "") {
+            Some(t) => {
+                task = t;
+                task.as_str()
+            }
+            None => return Ok(Continue),
+        }
+    } else {
+        arg
+    };
     if arg.is_empty() {
         bail!("usage: /plan TASK — the model investigates read-only and proposes a plan before acting");
     }
@@ -417,6 +594,16 @@ to change and how to verify), and any question you need answered first."
 }
 
 fn goal(r: &mut Repl, arg: &str) -> Result<Flow> {
+    if (arg.is_empty() || arg == ASK_TEXT) && crate::tui::active() {
+        let help = match r.agent.session.str(Meta::Goal) {
+            Some(g) => format!("now: {g}"),
+            None => "it keeps working, turn after turn, until the goal is met (at most 7 turns)".into(),
+        };
+        return match ask_text("standing goal", &help, "") {
+            Some(g) => goal(r, &g),
+            None => Ok(Continue),
+        };
+    }
     match arg {
         "" => {
             let msg = match r.agent.session.str(Meta::Goal) {
@@ -444,40 +631,62 @@ fn goal(r: &mut Repl, arg: &str) -> Result<Flow> {
 // ---- Agents ---------------------------------------------------------------------------------------------------- //
 
 fn subtask(r: &mut Repl, arg: &str) -> Result<Flow> {
-    let write = arg.starts_with("--write");
-    let task = arg.trim_start_matches("--write").trim();
+    let mut write = arg.starts_with("--write");
+    let mut task = arg.trim_start_matches("--write").trim().to_string();
+    if task.is_empty() && crate::tui::active() {
+        let Some(t) = ask_text("what should the helper agent do?", "it works in the background; its answer comes back here", "") else { return Ok(Continue) };
+        let modes = [("read".to_string(), "read-only   \x1b[2mit can look around but not change files\x1b[0m".to_string()),
+                     ("write".to_string(), "can edit    \x1b[2mit may change files in this folder\x1b[0m".to_string())];
+        let Some(m) = pick_value("may it edit files?", &modes, Some("read")) else { return Ok(Continue) };
+        task = t;
+        write = m == "write";
+    }
     if task.is_empty() {
         bail!("usage: /subtask [--write] TASK");
     }
-    r.start_subtask(task, write)?;
+    r.start_subtask(&task, write)?;
     Ok(Continue)
 }
 
-fn tasks(r: &mut Repl, _: &str) -> Result<Flow> {
-    r.tasks_view();
-    Ok(Continue)
-}
-
-fn enter(r: &mut Repl, arg: &str) -> Result<Flow> {
+/// /tasks (also /enter, /agents): the helper agents of this session. In the interface: pick one to open it, or to
+/// stop it while it runs; /tasks N opens number N.
+fn tasks(r: &mut Repl, arg: &str) -> Result<Flow> {
     let list = r.helper_sessions();
-    if list.is_empty() {
-        r.say("no helper agents in this session yet");
+    if let Ok(n) = arg.parse::<usize>() {
+        let (dir, _) = list.get(n.wrapping_sub(1)).cloned().ok_or_else(|| anyhow!("pick 1..{}", list.len().max(1)))?;
+        open_helper(r, &dir);
         return Ok(Continue);
     }
-    let Ok(n) = arg.parse::<usize>() else {
-        for (k, (dir, label)) in list.iter().enumerate() {
-            crate::out!("  {}  {label}  {}", r.agent.ui.accent(&format!("{:>2}", k + 1)), r.agent.ui.dim(&file_name(Path::new(dir))));
+    if !crate::tui::active() || list.is_empty() {
+        r.tasks_view();
+        if !list.is_empty() {
+            r.say("/tasks N opens one: 1 is the first listed");
         }
-        r.say("/enter N opens one (while they run: ↓ selects a row, ⏎ opens it)");
         return Ok(Continue);
-    };
-    let (dir, _) = list.get(n.wrapping_sub(1)).cloned().ok_or_else(|| anyhow!("pick 1..{}", list.len()))?;
-    if crate::tui::active() {
-        view_session(Path::new(&dir), None);
-    } else {
-        r.say(&format!("open it in the interface, or continue it as a chat: /resume {}", file_name(Path::new(&dir))));
+    }
+    let labels: Vec<String> = list.iter().map(|(_, l)| l.clone()).collect();
+    let Some(i) = crate::tui::pick("helper agents", &labels, None, None) else { return Ok(Continue) };
+    let (dir, label) = list[i].clone();
+    match r.running_pid(&dir) {
+        Some(pid) => match r.choice(&format!("“{}”", label.trim_start_matches("⠿ running").trim()), &[('y', "open it"), ('x', "stop it"), ('n', "back")]) {
+            'y' => open_helper(r, &dir),
+            'x' => {
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+                r.say("stopped: the helper agent was asked to end");
+            }
+            _ => {}
+        },
+        None => open_helper(r, &dir),
     }
     Ok(Continue)
+}
+
+fn open_helper(r: &Repl, dir: &str) {
+    if crate::tui::active() {
+        view_session(Path::new(dir), None);
+    } else {
+        r.say(&format!("open it in the interface, or continue it as a chat: /resume {}", file_name(Path::new(dir))));
+    }
 }
 
 // ---- Project --------------------------------------------------------------------------------------------------- //
@@ -491,7 +700,8 @@ a coding agent must follow here. Keep it under 150 lines, facts only, no filler.
     Ok(Continue)
 }
 
-/// A chore: the cheaper chore_model for this one turn, if one is set.
+/// A chore: the cheaper chore_model for this one turn, if one is set. The model stages the changes and writes the
+/// message; the person commits it, edits it first, or cancels.
 fn commit(r: &mut Repl, arg: &str) -> Result<Flow> {
     let main = r.agent.cfg.model();
     if let Some(c) = r.agent.cfg.str("chore_model") {
@@ -499,14 +709,62 @@ fn commit(r: &mut Repl, arg: &str) -> Result<Flow> {
         r.say(&format!("using the chore model {c}"));
     }
     let result = r.turn(&format!(
-        "Commit the current changes in this git repository. Look at `git status` and `git diff` (staged \
-and unstaged) first. Stage what belongs together (not build output, secrets or unrelated files), write a concise commit message \
-in the style of this repository's recent `git log`, and commit. Do not push. Reply with the commit's hash and message.{}",
+        "Prepare a commit of the current changes in this git repository. Look at `git status` and `git diff` (staged \
+and unstaged) first. Stage what belongs together with `git add` (not build output, secrets or unrelated files), and write a concise \
+commit message in the style of this repository's recent `git log`. Do NOT run `git commit` and do not push: the person reviews the \
+message and commits. End your reply with the message alone inside one fenced block (```text … ```).{}",
         guidance(arg)
     ));
     r.agent.cfg.set("model", json!(main));
-    result?;
-    Ok(Continue)
+    let reply = result?;
+    let Some(mut msg) = code_blocks(&reply).pop().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) else {
+        r.say("no commit message in the reply; nothing committed (the changes stay as the model left them)");
+        return Ok(Continue);
+    };
+    let workdir = r.agent.cfg.workdir();
+    loop {
+        crate::out!("{}", r.agent.ui.accent("commit message:"));
+        for l in msg.lines() {
+            crate::out!("  {l}");
+        }
+        match r.choice("Commit with this message?", &[('y', "commit"), ('e', "edit it"), ('n', "cancel")]) {
+            'y' => {
+                let out = git_commit(&workdir, &msg)?;
+                r.say(&out);
+                r.agent.queue_note(&format!("[harness] the person committed the staged changes: {}", out.lines().next().unwrap_or("")));
+                return Ok(Continue);
+            }
+            'e' => {
+                let file = r.agent.session.state_dir.join("COMMIT_EDITMSG");
+                std::fs::write(&file, format!("{msg}\n"))?;
+                r.edit_file(&file)?;
+                let edited = std::fs::read_to_string(&file).unwrap_or_default().trim().to_string();
+                if edited.is_empty() {
+                    r.say("the message is empty; not committed (the changes stay staged)");
+                    return Ok(Continue);
+                }
+                msg = edited;
+            }
+            _ => {
+                r.say("not committed; the changes stay staged (`git reset` unstages them)");
+                return Ok(Continue);
+            }
+        }
+    }
+}
+
+/// `git commit` with `msg`; its first line of output (hash and subject).
+fn git_commit(workdir: &Path, msg: &str) -> Result<String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("git").arg("-C").arg(workdir).args(["commit", "-F", "-"])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    child.stdin.take().ok_or_else(|| anyhow!("git: no stdin"))?.write_all(msg.as_bytes())?;
+    let out = child.wait_with_output()?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        bail!("git commit failed: {}", text.trim());
+    }
+    Ok(format!("committed: {}", text.lines().next().unwrap_or("").trim()))
 }
 
 fn pr(r: &mut Repl, arg: &str) -> Result<Flow> {
@@ -519,8 +777,41 @@ with a clear title and a body that summarizes the change and how it was tested. 
     Ok(Continue)
 }
 
+/// What a review looks at, in words for the model: "" the uncommitted changes, "HEAD" the last commit,
+/// "branch:NAME" a branch against the default one, anything else a path or ref as typed.
+fn review_target(arg: &str) -> String {
+    match arg {
+        "" => "the uncommitted changes (`git diff HEAD` and untracked files)".into(),
+        "HEAD" => "the last commit (`git show HEAD`)".into(),
+        a => match a.strip_prefix("branch:") {
+            Some(b) => format!("the changes on the branch `{b}` compared with the default branch (`git diff <default>...{b}`)"),
+            None => format!("`{a}`"),
+        },
+    }
+}
+
 fn review_for(r: &mut Repl, arg: &str, what: &str) -> Result<Flow> {
-    let target = if arg.is_empty() { "the uncommitted changes (`git diff HEAD` and untracked files)".to_string() } else { format!("`{arg}`") };
+    let chosen;
+    let arg = match arg {
+        ASK_BRANCH => {
+            let branches = git_lines(&r.agent.cfg.workdir(), &["branch", "--format=%(refname:short)"]);
+            if branches.is_empty() {
+                bail!("no branches found (is this a git repository?)");
+            }
+            let Some(i) = crate::tui::pick("review which branch?", &branches, None, None) else { return Ok(Continue) };
+            chosen = format!("branch:{}", branches[i]);
+            chosen.as_str()
+        }
+        ASK_TEXT => match ask_text("review which file or folder?", "a path in this repository", "") {
+            Some(p) => {
+                chosen = p;
+                chosen.as_str()
+            }
+            None => return Ok(Continue),
+        },
+        a => a,
+    };
+    let target = review_target(arg);
     r.read_only_turn(&format!(
         "Review {target} in this repository for {what}. Read the surrounding code where needed. \
 Report only real findings, most severe first, each with file:line, what goes wrong and a concrete failing scenario; say \
@@ -535,6 +826,13 @@ fn review(r: &mut Repl, arg: &str) -> Result<Flow> {
 
 fn security_review(r: &mut Repl, arg: &str) -> Result<Flow> {
     review_for(r, arg, "security problems: injection, path traversal, unsafe deserialization, secrets in code, missing authorization, unsafe defaults")
+}
+
+/// The lines a git command prints in `workdir` (none when it fails).
+fn git_lines(workdir: &Path, args: &[&str]) -> Vec<String> {
+    std::process::Command::new("git").arg("-C").arg(workdir).args(args).output().ok().filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default()
 }
 
 /// The instructions file /memory edits: the user's, or the repository's (CLAUDE.md when only that exists).
@@ -571,6 +869,17 @@ fn memory(r: &mut Repl, arg: &str) -> Result<Flow> {
 
 fn add_dir(r: &mut Repl, arg: &str) -> Result<Flow> {
     let mut dirs = r.agent.cfg.get("extra_dirs").and_then(|d| d.as_array()).cloned().unwrap_or_default();
+    if arg.is_empty() && crate::tui::active() {
+        let names: Vec<&str> = dirs.iter().filter_map(|d| d.as_str()).collect();
+        if !names.is_empty() {
+            r.say(&format!("extra folders now: {}", names.join(", ")));
+        }
+        let start = r.agent.cfg.workdir();
+        return match browse_folder("add a folder", start.parent().unwrap_or(&start)) {
+            Some(p) => add_dir(r, &p.display().to_string()),
+            None => Ok(Continue),
+        };
+    }
     if arg.is_empty() {
         let names: Vec<&str> = dirs.iter().filter_map(|d| d.as_str()).collect();
         r.say(&if names.is_empty() { "no extra folders; /add-dir PATH adds one".into() } else { format!("extra folders: {}", names.join(", ")) });
@@ -588,6 +897,31 @@ fn add_dir(r: &mut Repl, arg: &str) -> Result<Flow> {
 }
 
 fn cd(r: &mut Repl, arg: &str) -> Result<Flow> {
+    if arg.is_empty() && crate::tui::active() {
+        let here = r.agent.cfg.workdir();
+        let mut items: Vec<(String, String)> = vec![("\u{1}browse".into(), "▸ browse from here…".into()), (ASK_TEXT.into(), "✎ type a path".into())];
+        let mut seen = vec![here.display().to_string()];
+        for d in commands::all_sessions().iter().take(300) {
+            let w = commands::workdir_of(d);
+            if !w.is_empty() && !seen.contains(&w) && Path::new(&w).is_dir() {
+                seen.push(w.clone());
+                items.push((w.clone(), format!("{w}   \x1b[2mrecent\x1b[0m")));
+            }
+            if items.len() >= 12 {
+                break;
+            }
+        }
+        let chosen = match pick_value("move this session to which folder?", &items, None).as_deref() {
+            None => return Ok(Continue),
+            Some("\u{1}browse") => browse_folder("move to", &here),
+            Some(ASK_TEXT) => ask_text("folder", "a path; ~ works", "").map(PathBuf::from),
+            Some(w) => Some(PathBuf::from(w)),
+        };
+        return match chosen {
+            Some(p) => cd(r, &p.display().to_string()),
+            None => Ok(Continue),
+        };
+    }
     if arg.is_empty() {
         bail!("usage: /cd PATH");
     }
@@ -634,6 +968,13 @@ fn resume(r: &mut Repl, arg: &str) -> Result<Flow> {
 }
 
 fn rename(r: &mut Repl, arg: &str) -> Result<Flow> {
+    if arg.is_empty() && crate::tui::active() {
+        let now = commands::title(&r.agent.session.dir);
+        return match ask_text("session title", "⏎ on an empty line keeps the grey title", &now) {
+            Some(t) if t != now => rename(r, &t),
+            _ => Ok(Continue),
+        };
+    }
     if arg.is_empty() {
         bail!("usage: /rename TITLE");
     }
@@ -655,6 +996,8 @@ fn status(r: &mut Repl, _: &str) -> Result<Flow> {
     let window = a.window().map(|w| format!(" of {}", commas(w))).unwrap_or_default();
     let report = [
         format!("session   {} ({})", commands::title(&m.dir), file_name(&m.dir)),
+        format!("folder    {}", a.cfg.workdir().display()),
+        format!("saved in  {}", m.dir.display()),
         format!("model     {} via {} · effort {}", a.cfg.model(), a.provider_name(), a.cfg.str("reasoning_effort").unwrap_or_default()),
         format!("key       {key_state}"),
         format!("context   {} tokens{window}", commas(a.context_tokens())),
@@ -682,14 +1025,9 @@ fn status(r: &mut Repl, _: &str) -> Result<Flow> {
     Ok(Continue)
 }
 
-fn session(r: &mut Repl, _: &str) -> Result<Flow> {
-    r.say(&r.agent.session.dir.display().to_string());
-    Ok(Continue)
-}
-
 fn config(r: &mut Repl, arg: &str) -> Result<Flow> {
     if arg.is_empty() && crate::tui::active() {
-        return setup_here(r);
+        return r.settings();
     }
     let arg = if arg == "show" { "" } else { arg };
     if let Some((k, v)) = arg.split_once('=') {
@@ -709,8 +1047,8 @@ fn config(r: &mut Repl, arg: &str) -> Result<Flow> {
     Ok(Continue)
 }
 
-/// /config: the setup steps; the new defaults also apply to this session where they can (same service).
-fn setup_here(r: &mut Repl) -> Result<Flow> {
+/// The setup steps (endpoint, key, models); the new defaults also apply to this session where they can (same endpoint).
+pub(super) fn setup_here(r: &mut Repl) -> Result<Flow> {
     let Some(c) = crate::setup::run(false)? else {
         r.say("setup cancelled; nothing changed");
         return Ok(Continue);
@@ -724,7 +1062,7 @@ fn setup_here(r: &mut Repl) -> Result<Flow> {
         r.set_and_save("chore_model", c.cheap.clone().map(Value::from).unwrap_or(Value::Null))?;
         r.say("saved as your defaults, and in use in this session now");
     } else {
-        r.say("saved as your defaults · the new service is used from the next session: /new starts one");
+        r.say("saved as your defaults · the new endpoint is used from the next session: /new starts one");
     }
     Ok(Continue)
 }
@@ -773,22 +1111,19 @@ fn model(r: &mut Repl, arg: &str) -> Result<Flow> {
         }
     };
     r.agent.switch_model(&name, provider)?;
-    r.say(&format!("model: {name}"));
+    r.say(&format!("model → {name}"));
     Ok(Continue)
 }
 
 /// The models to choose from: what the service lists, plus the current one; when the service cannot list them,
 /// the models flash knows for this provider (with a note saying so).
-fn model_choices(cfg: &crate::config::Config) -> (Vec<String>, Option<String>) {
+pub(super) fn model_choices(cfg: &crate::config::Config) -> (Vec<String>, Option<String>) {
     let now = cfg.model();
     let (mut ids, note) = match commands::list_models(cfg) {
         Ok(ids) if !ids.is_empty() => (ids, None),
         other => {
             let why = match other { Err(e) => format!("{e:#}"), _ => "it listed none".into() };
-            let anthropic = cfg.str("provider").as_deref().unwrap_or("anthropic") == "anthropic";
-            let known: Vec<String> = crate::meter::PRICING.iter().map(|(k, _)| k.to_string())
-                .filter(|k| k.starts_with("claude-") == anthropic).collect();
-            (known, Some(format!("the service did not list its models ({why}); showing the models flash knows")))
+            (vec![], Some(format!("the endpoint did not list its models ({why}); /model NAME switches to one by name")))
         }
     };
     if !ids.contains(&now) {
@@ -806,7 +1141,7 @@ fn effort(r: &mut Repl, arg: &str) -> Result<Flow> {
         bail!("effort is low, medium, high, xhigh, max or none");
     }
     r.set_and_save("reasoning_effort", json!(arg))?;
-    r.say(&format!("effort: {arg}"));
+    r.say(&format!("effort → {arg}"));
     Ok(Continue)
 }
 
@@ -814,10 +1149,11 @@ fn chores(r: &mut Repl, arg: &str) -> Result<Flow> {
     if !arg.is_empty() {
         let v = if arg == "off" || arg == "none" { Value::Null } else { json!(arg) };
         r.set_and_save("chore_model", v)?;
+        r.say(&format!("chore model → {}", if arg == "none" { "off" } else { arg }));
     }
     let (a, m) = (&r.agent, &r.agent.session);
     let chore = a.cfg.str("chore_model").unwrap_or_else(|| format!("none: the main model, {}", a.cfg.model()));
-    let cost = if a.cost_known() { format!("${:.4}", m.f(Meta::SubagentCostUsd)) } else { "cost unknown".into() };
+    let cost = if a.cost_known() { format!("${:.4}", m.f(Meta::SubagentCostUsd)) } else { "cost not reported".into() };
     r.say(&format!(
         "chore model: {chore} (compaction summaries, /commit, subagents)\nsubagents: {} · {} run · in {} out {} · {cost}\n\
 (\"chore_model\" and \"subagent_model\" in ~/.flash/config.json set the defaults; /chores off uses the main model)",
@@ -837,6 +1173,7 @@ fn permissions(r: &mut Repl, arg: &str) -> Result<Flow> {
             bail!("permissions is auto, ask or yolo");
         }
         r.set_and_save("permissions", json!(arg))?;
+        r.say(&format!("permissions → {arg}"));
     }
     let always = crate::permissions::allowed_here(&r.agent.cfg.workdir());
     let list = |v: &[String], none: &str| if v.is_empty() { none.to_string() } else { v.join(", ") };
@@ -865,7 +1202,7 @@ fn sandbox(r: &mut Repl, arg: &str) -> Result<Flow> {
     }
     r.agent.save_config()?;
     let sb = crate::sandbox::Sandbox::from_config(&r.agent.cfg, &r.agent.cfg.workdir(), &r.agent.session.dir, false);
-    r.say(&format!("sandbox: {} (\"sandbox\" in ~/.flash/config.json sets the default)", sb.describe()));
+    r.say(&format!("sandbox → {} (\"sandbox\" in ~/.flash/config.json sets the default)", sb.describe()));
     Ok(Continue)
 }
 
@@ -887,10 +1224,18 @@ fn mcp(r: &mut Repl, _: &str) -> Result<Flow> {
     let servers = crate::mcp::servers();
     if servers.is_empty() {
         r.say(NO_MCP);
+        return Ok(Continue);
     }
-    for (name, spec) in servers {
-        crate::out!("{}", r.agent.ui.accent(&name));
-        match crate::mcp::Client::open(&spec).and_then(|mut c| c.tools()) {
+    let names: Vec<String> = servers.keys().cloned().collect();
+    let labels: Vec<String> = servers.iter().map(|(n, spec)| {
+        let cmd = spec["command"].as_str().map(String::from).unwrap_or_else(|| spec["url"].as_str().unwrap_or("").to_string());
+        format!("{n}   \x1b[2m{cmd}\x1b[0m")
+    }).collect();
+    let Some(i) = crate::tui::pick("MCP servers: see the tools of", &labels, None, None) else { return Ok(Continue) };
+    let chosen = &names[i];
+    for (name, spec) in servers.iter().filter(|(n, _)| *n == chosen) {
+        crate::out!("{}", r.agent.ui.accent(name));
+        match crate::mcp::Client::open(spec).and_then(|mut c| c.tools()) {
             Ok(tools) => {
                 for t in tools {
                     let d = t["description"].as_str().unwrap_or("").lines().next().unwrap_or("").to_string();
@@ -906,6 +1251,18 @@ fn mcp(r: &mut Repl, _: &str) -> Result<Flow> {
 fn hooks(r: &mut Repl, _: &str) -> Result<Flow> {
     let cfg = crate::config::read_object(&crate::config::flash_home().join("config.json")).unwrap_or_default();
     match cfg.get("hooks").and_then(|h| h.as_object()) {
+        Some(h) if !h.is_empty() && crate::tui::active() => {
+            let events: Vec<&String> = h.keys().collect();
+            let labels: Vec<String> = h.iter().map(|(e, l)| {
+                let n = l.as_array().map(|a| a.len()).unwrap_or(1);
+                format!("{e:<17} \x1b[2m{n} hook{}\x1b[0m", if n == 1 { "" } else { "s" })
+            }).collect();
+            if let Some(i) = crate::tui::pick("hooks: see what runs on", &labels, None, None) {
+                let e = events[i];
+                crate::out!("{}", r.agent.ui.accent(e));
+                crate::out!("{}", serde_json::to_string_pretty(&h[e]).unwrap_or_default());
+            }
+        }
         Some(h) if !h.is_empty() => {
             for (event, list) in h {
                 crate::out!("  {}  {}", r.agent.ui.accent(&format!("{event:<17}")), list);
@@ -918,6 +1275,18 @@ fn hooks(r: &mut Repl, _: &str) -> Result<Flow> {
 
 fn doctor(r: &mut Repl, _: &str) -> Result<Flow> {
     let _ = commands::cmd_doctor(&r.overrides);
+    let failed: Vec<commands::Check> = commands::doctor_checks(&r.overrides).into_iter().filter(|c| !c.ok).collect();
+    if failed.is_empty() || !crate::tui::active() {
+        for c in &failed {
+            r.say(&format!("fix: {}", c.fix));
+        }
+        return Ok(Continue);
+    }
+    let labels: Vec<String> = failed.iter().map(|c| format!("FAIL {}", c.what)).collect();
+    if let Some(i) = crate::tui::pick("how to fix", &labels, None, None) {
+        crate::out!("{}", r.agent.ui.warn(&failed[i].what));
+        crate::out!("  {}", failed[i].fix);
+    }
     Ok(Continue)
 }
 
@@ -925,6 +1294,16 @@ fn skills(r: &mut Repl, _: &str) -> Result<Flow> {
     let skills = crate::context::skills(&r.agent.cfg.workdir());
     if skills.is_empty() {
         r.say("no skills: a skill is a folder with a SKILL.md in ~/.flash/skills or the repository's .agents/skills");
+    }
+    if !skills.is_empty() && crate::tui::active() {
+        let labels: Vec<String> = skills.iter().map(|s| format!("{}   \x1b[2m{}\x1b[0m", s.name, s.description.chars().take(70).collect::<String>())).collect();
+        if let Some(i) = crate::tui::pick("skills: details of", &labels, None, None) {
+            let s = &skills[i];
+            crate::out!("{}", r.agent.ui.accent(&s.name));
+            crate::out!("  {}", s.description);
+            r.say(&format!("  {}", s.path.display()));
+        }
+        return Ok(Continue);
     }
     for s in skills {
         crate::out!("  {} {}", r.agent.ui.accent(&s.name), r.agent.ui.dim(&format!("{} ({})", s.description, s.path.display())));
@@ -936,36 +1315,62 @@ fn theme(r: &mut Repl, arg: &str) -> Result<Flow> {
     let t = Theme::parse(if arg.is_empty() { "dark" } else { arg }).ok_or_else(|| anyhow!("theme is dark, light or mono"))?;
     r.agent.ui.theme = t;
     crate::config::save_setting("theme", json!(t.name()))?;
-    crate::out!("theme: {} · {} · {}", r.agent.ui.accent("accent"), r.agent.ui.dim("dim"), r.agent.ui.warn("warning"));
+    crate::out!("theme → {} · {} · {} · {}", t.name(), r.agent.ui.accent("accent"), r.agent.ui.dim("dim"), r.agent.ui.warn("warning"));
     Ok(Continue)
 }
 
-fn vim(r: &mut Repl, _: &str) -> Result<Flow> {
+fn vim(r: &mut Repl, arg: &str) -> Result<Flow> {
+    let on = match arg {
+        "on" => true,
+        "off" => false,
+        _ => !r.vim,
+    };
     if crate::tui::active() {
-        r.say("vim keys are in the classic chat: start it with `flash --classic`");
+        r.vim = on;
+        crate::config::save_setting("vim", json!(on))?;
+        r.say(&format!("vim → {} (used by the classic chat: `flash --classic`; this interface has no vim mode)", on_off(on)));
         return Ok(Continue);
     }
-    r.vim = !r.vim;
+    r.vim = on;
     let _ = r.rl.save_history(&crate::config::flash_home().join("history"));
     r.rl = editor(r.vim)?;
     crate::config::save_setting("vim", json!(r.vim))?;
-    r.say(if r.vim { "vim keys on (Esc for normal mode)" } else { "vim keys off" });
+    r.say(if r.vim { "vim → on (Esc for normal mode)" } else { "vim → off" });
     Ok(Continue)
 }
 
+const KEYS_HELP: &str = "While it works: Esc stops the turn; type and press Enter to queue a message for its next step.\n\
+Keys: Tab completes commands, @paths and files; Ctrl+X quits (Ctrl+D on an empty line too); end a line with \\ to continue it.\n\
+@path adds a file's text (or a folder's listing) to the message; image files named in a message are attached.\n\
+!command runs a shell command yourself and adds its output to the model's context.\n\
+In every list: ↑↓ move · type to filter · ⏎ choose · esc back.";
+
 fn help(r: &mut Repl, _: &str) -> Result<Flow> {
+    if crate::tui::active() {
+        r.say(KEYS_HELP);
+        let mut items: Vec<String> = vec![];
+        let mut names: Vec<Option<&str>> = vec![];
+        for group in GROUPS {
+            items.push(format!("{}{group}", crate::tui::HEADING));
+            names.push(None);
+            for c in COMMANDS.iter().filter(|c| c.group == *group) {
+                items.push(format!("{:<17} \x1b[2m{}\x1b[0m", c.name, c.about));
+                names.push(Some(c.name));
+            }
+        }
+        let Some(i) = crate::tui::pick("commands: ⏎ runs one", &items, None, None) else { return Ok(Continue) };
+        return match names[i] {
+            Some(n) => r.command(n),
+            None => Ok(Continue),
+        };
+    }
     for group in GROUPS {
         crate::out!("{}", r.agent.ui.accent(group));
         for c in COMMANDS.iter().filter(|c| c.group == *group) {
             crate::out!("  {:<10} {}", c.name, r.agent.ui.dim(c.about));
         }
     }
-    r.say(
-        "While it works: Esc stops the turn; type and press Enter to queue a message for its next step.\n\
-Keys: Tab completes commands, @paths and files; Ctrl+X quits (Ctrl+D on an empty line too); end a line with \\ to continue it.\n\
-@path adds a file's text (or a folder's listing) to the message; image files named in a message are attached.\n\
-!command runs a shell command yourself and adds its output to the model's context.",
-    );
+    r.say(KEYS_HELP);
     Ok(Continue)
 }
 
@@ -1027,6 +1432,72 @@ fn pick_thinking(r: &Repl) -> Option<Choices> {
         Some(if r.agent.ui.show_thinking { "on" } else { "off" }.into()))
 }
 
+fn pick_focus(r: &Repl) -> Option<Choices> {
+    choices("focus view", &[("on", "hide tool details: your messages and the answers only"), ("off", "show tool details")],
+        Some(on_off(r.agent.ui.focus).into()))
+}
+
+fn pick_vim(r: &Repl) -> Option<Choices> {
+    choices("vim keys (the classic chat)", &[("on", "Esc for normal mode"), ("off", "the usual keys")], Some(on_off(r.vim).into()))
+}
+
+fn pick_diff(r: &Repl) -> Option<Choices> {
+    let snaps = crate::snapshots::Snapshots::open(&r.agent.cfg.workdir(), &r.agent.session.dir).ok()?;
+    let last = snaps.entries().last().cloned()?;
+    let changes = snaps.changes_since(last["commit"].as_str().unwrap_or("")).unwrap_or_default();
+    let mut items = vec![
+        ("last".to_string(), format!("since your last message   \x1b[2m{} file(s)\x1b[0m", changes.len())),
+        ("all".to_string(), "since the session started".to_string()),
+    ];
+    items.extend(changes.iter().take(60).map(|c| (c.path.clone(), format!("  {} {}", c.status, c.path))));
+    Some(Choices { title: "show the changes".into(), items, current: None })
+}
+
+fn pick_copy(r: &Repl) -> Option<Choices> {
+    let mut items = vec![];
+    for (n, text) in r.agent.replies().iter().take(8).enumerate() {
+        let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(70).collect::<String>();
+        items.push(((n + 1).to_string(), format!("reply {}   {first}   \x1b[2m{} chars\x1b[0m", n + 1, text.chars().count())));
+        for (k, b) in code_blocks(text).iter().enumerate() {
+            let line = b.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(60).collect::<String>();
+            items.push((format!("code {} {}", n + 1, k + 1), format!("    code block {}   \x1b[2m{line}\x1b[0m", k + 1)));
+        }
+    }
+    (!items.is_empty()).then(|| Choices { title: "copy to the clipboard (1 = the last reply)".into(), items, current: None })
+}
+
+fn pick_compact(_: &Repl) -> Option<Choices> {
+    Some(Choices { title: "summarize older messages".into(), items: vec![
+        (String::new(), "now".into()),
+        (ASK_TEXT.into(), "now, with a focus   \x1b[2mwhat the summary should keep\x1b[0m".into()),
+    ], current: None })
+}
+
+fn pick_export(r: &Repl) -> Option<Choices> {
+    let id = file_name(&r.agent.session.dir);
+    Some(Choices { title: "export this session as".into(), items: vec![
+        (format!("{id}.html"), format!("a web page   \x1b[2m{id}.html\x1b[0m")),
+        (format!("{id}.md"), format!("Markdown     \x1b[2m{id}.md\x1b[0m")),
+    ], current: None })
+}
+
+fn pick_goal(r: &Repl) -> Option<Choices> {
+    let g = r.agent.session.str(Meta::Goal)?;
+    Some(Choices { title: format!("goal: {}", g.chars().take(60).collect::<String>()), items: vec![
+        (ASK_TEXT.into(), "change it".into()),
+        ("clear".into(), "clear it".into()),
+    ], current: None })
+}
+
+fn pick_review(_: &Repl) -> Option<Choices> {
+    Some(Choices { title: "review what?".into(), items: vec![
+        (String::new(), "the uncommitted changes".into()),
+        ("HEAD".into(), "the last commit".into()),
+        (ASK_BRANCH.into(), "a branch…".into()),
+        (ASK_TEXT.into(), "a file or folder…".into()),
+    ], current: None })
+}
+
 fn pick_memory(_: &Repl) -> Option<Choices> {
     choices("edit instructions", &[("project", "this project's AGENTS.md"), ("user", "yours, for every session (~/.flash/AGENTS.md)")],
         Some("project".into()))
@@ -1038,12 +1509,6 @@ fn pick_resume(r: &Repl) -> Option<Choices> {
         .filter(|d| commands::workdir_of(d) == here && *d != r.agent.session.dir && !commands::is_sub(d))
         .take(50).map(|d| (file_name(&d), commands::session_line(&d))).collect();
     (!items.is_empty()).then(|| Choices { title: "resume a session in this folder".into(), items, current: None })
-}
-
-fn pick_enter(r: &Repl) -> Option<Choices> {
-    let items: Vec<(String, String)> = r.helper_sessions().into_iter().enumerate()
-        .map(|(k, (_, label))| ((k + 1).to_string(), label)).collect();
-    (!items.is_empty()).then(|| Choices { title: "open a helper agent".into(), items, current: None })
 }
 
 fn pick_rewind(r: &Repl) -> Option<Choices> {
@@ -1074,8 +1539,11 @@ mod tests {
     #[test]
     fn aliases_find_their_command() {
         assert_eq!(find("/exit").map(|c| c.name), Some("/quit"));
-        assert_eq!(find("/cost").map(|c| c.name), Some("/usage"));
-        assert_eq!(find("/agents").map(|c| c.name), Some("/enter"));
+        assert_eq!(find("/cost").map(|c| c.name), Some("/status"));
+        assert_eq!(find("/usage").map(|c| c.name), Some("/status"));
+        assert_eq!(find("/session").map(|c| c.name), Some("/status"));
+        assert_eq!(find("/agents").map(|c| c.name), Some("/tasks"));
+        assert_eq!(find("/enter").map(|c| c.name), Some("/tasks"));
         assert!(find("/nope").is_none());
         assert_eq!(args_for("/effort"), EFFORTS);
     }
@@ -1090,8 +1558,29 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_first_code_block() {
-        assert_eq!(first_code_block("a\n```rust\nfn x() {}\n```\nb").as_deref(), Some("fn x() {}\n"));
-        assert_eq!(first_code_block("no code"), None);
+    fn finds_code_blocks() {
+        assert_eq!(code_blocks("a\n```rust\nfn x() {}\n```\nb").first().map(String::as_str), Some("fn x() {}\n"));
+        assert!(code_blocks("no code").is_empty());
+        assert_eq!(code_blocks("```a\none\n```\ntext\n```\ntwo\n```"), vec!["one\n", "two\n"]);
+    }
+
+    #[test]
+    fn copy_and_review_read_their_picker_values() {
+        assert_eq!(copy_target(""), (0, None));
+        assert_eq!(copy_target("2"), (1, None));
+        assert_eq!(copy_target("code"), (0, Some(0)));
+        assert_eq!(copy_target("code 3 2"), (2, Some(1)));
+        assert!(review_target("").contains("uncommitted"));
+        assert!(review_target("HEAD").contains("last commit"));
+        assert!(review_target("branch:feat").contains("`feat`"));
+        assert_eq!(review_target("src/x.rs"), "`src/x.rs`");
+    }
+
+    #[test]
+    fn the_menu_shows_current_values() {
+        *MENU_VALUES.lock().unwrap() = vec![("/model", "opus-5-5".into())];
+        assert!(menu_about("/model").contains("opus-5-5"));
+        assert!(!menu_about("/diff").contains("opus-5-5"));
+        MENU_VALUES.lock().unwrap().clear();
     }
 }

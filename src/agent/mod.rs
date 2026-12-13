@@ -283,7 +283,7 @@ impl Agent {
         let short: String = summary.chars().take(2000).collect();
         self.session.journal("finish", json!({"status": status.as_str(), "summary": short}));
         self.save()?;
-        let cost = if self.cost_known() { format!("${:.2}", self.session.f(Meta::CostUsd)) } else { "cost unknown".into() };
+        let cost = if self.cost_known() { format!("${:.2}", self.session.f(Meta::CostUsd)) } else { "cost not reported".into() };
         self.session.log(&format!("finished: {status} after {} turns, {cost}", self.session.n(Meta::Turn)));
         Ok(())
     }

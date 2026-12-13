@@ -80,10 +80,7 @@ pub(super) fn popup_for(before: &str, workdir: &Path, sessions: &[String]) -> Ve
         return vec![];
     }
     match before.split_once(' ') {
-        None => slash::completion_names().into_iter().filter(|c| c.starts_with(before)).map(|c| {
-            let about = slash::about(c);
-            (c.to_string(), about.to_string())
-        }).collect(),
+        None => slash::menu_matches(before).into_iter().map(|c| (c.to_string(), slash::menu_about(c))).collect(),
         Some((cmd, arg)) if !arg.contains(' ') => {
             let mut opts: Vec<String> = slash::args_for(cmd).iter().map(|s| s.to_string()).collect();
             if cmd == "/resume" {
@@ -135,5 +132,16 @@ mod tests {
         assert_eq!(m[0].replacement, "20261211-000000-abcdef");
         assert_eq!(c.hint("/und", 4, &ctx).as_deref(), Some("o"));
         assert_eq!(c.hint("/e", 2, &ctx), None); // /effort, /exit, /export: no single match
+    }
+
+    #[test]
+    fn the_menu_finds_commands_by_what_they_do() {
+        let names = |q: &str| popup_for(q, Path::new("."), &[]).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(names("/di")[0], "/diff", "names that start with the text come first");
+        assert!(names("/undo").contains(&"/rewind".to_string()), "\"undo\" also finds /rewind: {:?}", names("/undo"));
+        assert_eq!(names("/undo")[0], "/undo");
+        assert!(names("/cost").first().map(|n| n == "/status").unwrap_or(false), "an alias typed in full runs its command: {:?}", names("/cost"));
+        assert_eq!(names("/reset")[0], "/new", "a hidden alias is not replaced by a description match");
+        assert!(names("/zzzz").is_empty());
     }
 }

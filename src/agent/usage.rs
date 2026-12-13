@@ -39,8 +39,9 @@ impl Agent {
         self.session.set(Meta::SubagentLines, json!(lines.len()));
     }
 
+    /// The service reported the cost of every call so far (and there was at least one): only then is a cost shown.
     pub fn cost_known(&self) -> bool {
-        self.session.flag(Meta::CostKnown, true)
+        self.session.flag(Meta::CostKnown, true) && (self.session.n(Meta::ModelCalls) > 0 || self.session.n(Meta::Subagents) > 0)
     }
 
     pub fn status_line(&self) -> String {
