@@ -334,13 +334,28 @@ pub fn cmd_models(args: &[String], overrides: &serde_json::Map<String, Value>) -
 /// A tiny live run: one request without tools.
 pub fn cmd_check(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
     let cfg = user_config(overrides);
-    let mut p = provider::get(&cfg.str("provider").unwrap_or_else(|| "anthropic".into()))?;
-    let key = provider::key_env(&cfg, p.as_ref()).and_then(|e| provider::key_value(&e));
+    let p = provider::get(&cfg.str("provider").unwrap_or_else(|| "anthropic".into()))?;
     println!("provider {} · model {} · {}", p.name(), cfg.model(), provider::api_base(&cfg, p.as_ref()));
-    println!("key: {}", match (&key, provider::key_env(&cfg, p.as_ref())) {
-        (_, Some(e)) => format!("{e} {}", provider::key_state(&e)),
-        _ => "none (no api_key_env for this address)".into(),
+    println!("key: {}", match provider::key_env(&cfg, p.as_ref()) {
+        Some(e) => format!("{e} {}", provider::key_state(&e)),
+        None => "none (no api_key_env for this address)".into(),
     });
+    match check_connection(&cfg) {
+        Ok(line) => {
+            println!("{line}");
+            Ok(0)
+        }
+        Err(msg) => {
+            println!("FAILED: {msg}");
+            Ok(1)
+        }
+    }
+}
+
+/// One live request to the configured model: "ok in 1.2s · reply ..." or why it failed.
+pub fn check_connection(cfg: &Config) -> std::result::Result<String, String> {
+    let mut p = provider::get(&cfg.str("provider").unwrap_or_else(|| "anthropic".into())).map_err(|e| e.to_string())?;
+    let key = provider::key_env(cfg, p.as_ref()).and_then(|e| provider::key_value(&e));
     let items = vec![p.user("Reply with exactly: OK")];
     let cancel = AtomicBool::new(false);
     let mut text = String::new();
@@ -350,22 +365,15 @@ pub fn cmd_check(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
         }
     };
     let t0 = std::time::Instant::now();
-    let mut req = Request { cfg: &cfg, prompt: "You are a connectivity check.", items: &items, tools: &[], key: key.as_deref(), cancel: &cancel, on_text: &mut on, sent: None };
+    let mut req = Request { cfg, prompt: "You are a connectivity check.", items: &items, tools: &[], key: key.as_deref(), cancel: &cancel, on_text: &mut on, sent: None };
     match p.send(&mut req) {
-        Ok(r) => {
-            println!("ok in {:.1}s · reply {:?} · {} in / {} out tokens", t0.elapsed().as_secs_f64(), text.trim(), r.usage.input, r.usage.output);
-            Ok(0)
-        }
-        Err(e) => {
-            let msg = match e {
-                provider::SendError::Http { status, body, .. } => format!("HTTP {status}: {}", provider::error_message(&body)),
-                provider::SendError::Stream { body, .. } => provider::error_message(&body),
-                provider::SendError::Interrupted(m) | provider::SendError::Network(m) => m,
-                provider::SendError::Cancelled => "cancelled".into(),
-            };
-            println!("FAILED: {msg}");
-            Ok(1)
-        }
+        Ok(r) => Ok(format!("ok in {:.1}s · reply {:?} · {} in / {} out tokens", t0.elapsed().as_secs_f64(), text.trim(), r.usage.input, r.usage.output)),
+        Err(e) => Err(match e {
+            provider::SendError::Http { status, body, .. } => format!("HTTP {status}: {}", provider::error_message(&body)),
+            provider::SendError::Stream { body, .. } => provider::error_message(&body),
+            provider::SendError::Interrupted(m) | provider::SendError::Network(m) => m,
+            provider::SendError::Cancelled => "cancelled".into(),
+        }),
     }
 }
 

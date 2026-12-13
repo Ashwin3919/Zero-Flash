@@ -1,5 +1,6 @@
 //! `flash web`: the chat in a browser page, served to this machine only (127.0.0.1) and guarded by a random token
-//! in the URL. One session; the page streams events over server-sent events.
+//! in the URL. One session; the page streams events over server-sent events. The page's settings view uses
+//! /api/settings/* (see websettings.rs).
 
 use crate::session::Meta;
 use crate::agent::Agent;
@@ -36,7 +37,9 @@ fn broadcast(history: &Arc<Mutex<Vec<Value>>>, subs: &Arc<Mutex<Vec<Sender<Strin
 
 fn info_of(a: &Agent) -> Value {
     json!({"session": a.session.dir.file_name().unwrap().to_string_lossy(), "model": a.cfg.model(), "workdir": a.cfg.workdir().display().to_string(),
-           "status": a.status_line().get(10..).unwrap_or(""), "title": crate::commands::title(&a.session.dir)})
+           "status": a.status_line().get(10..).unwrap_or(""), "title": crate::commands::title(&a.session.dir),
+           "effort": a.cfg.str("reasoning_effort"), "permissions": a.cfg.str("permissions").unwrap_or_else(|| "auto".into()),
+           "sandbox": a.cfg.str("sandbox").unwrap_or_else(|| "off".into())})
 }
 
 fn open_agent(sh: &Shared, dir: &std::path::Path, resuming: bool) -> Result<()> {
@@ -74,6 +77,22 @@ fn open_agent(sh: &Shared, dir: &std::path::Path, resuming: bool) -> Result<()> 
     Ok(())
 }
 
+/// A JSON request body (at most `limit` bytes); anything else is an empty object.
+fn body_json(req: &mut tiny_http::Request, limit: u64) -> Value {
+    let mut body = String::new();
+    let _ = req.as_reader().take(limit).read_to_string(&mut body);
+    serde_json::from_str(&body).unwrap_or(json!({}))
+}
+
+/// The answer of a settings call: the value, or {"ok": false, "error"} with status 400.
+fn settings_reply(r: Result<Value>) -> Response<std::io::Cursor<Vec<u8>>> {
+    let (v, code) = match r {
+        Ok(v) => (json!({"ok": true, "data": v}), 200),
+        Err(e) => (json!({"ok": false, "error": format!("{e:#}")}), 400),
+    };
+    Response::from_string(v.to_string()).with_header(header("Content-Type", "application/json")).with_status_code(code)
+}
+
 fn header(k: &str, v: &str) -> Header {
     Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()
 }
@@ -94,7 +113,7 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, port: u1
     });
     open_agent(&sh, &dir, resuming)?;
     let url = format!("http://127.0.0.1:{addr}/?t={token}");
-    eprintln!("flash web: {url}\n(served to this machine only; Ctrl+C stops it)");
+    eprintln!("flash web: {url}\nsettings: {url}#settings\n(served to this machine only; Ctrl+C stops it)");
     if open {
         let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(&url).spawn();
     }
@@ -188,6 +207,25 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, port: u1
                 sh.cancel.store(true, Ordering::SeqCst);
                 crate::tool::kill_running();
                 let _ = req.respond(json_resp(json!({"ok": true})));
+            }
+            (Method::Get, "/api/settings") => {
+                let _ = req.respond(settings_reply(Ok(crate::websettings::state())));
+            }
+            (Method::Post, "/api/settings") => {
+                let v = body_json(&mut req, 1 << 16);
+                let _ = req.respond(settings_reply(crate::websettings::save(&v)));
+            }
+            (Method::Post, "/api/settings/key") => {
+                let v = body_json(&mut req, 1 << 14);
+                let _ = req.respond(settings_reply(crate::websettings::save_key(&v)));
+            }
+            // These two reach the service: answered on their own thread so the page stays responsive.
+            (Method::Post, "/api/settings/models") => {
+                let v = body_json(&mut req, 1 << 14);
+                std::thread::spawn(move || { let _ = req.respond(settings_reply(crate::websettings::models(&v))); });
+            }
+            (Method::Post, "/api/settings/check") => {
+                std::thread::spawn(move || { let _ = req.respond(settings_reply(Ok(crate::websettings::check()))); });
             }
             (Method::Post, "/api/new") => {
                 if sh.busy.load(Ordering::SeqCst) {

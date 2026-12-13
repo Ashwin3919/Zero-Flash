@@ -5,87 +5,424 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>flash</title>
 <style>
-:root { --bg:#fbfbfa; --fg:#1d1d1f; --mute:#6e6e73; --card:#f0f0ee; --line:#e2e2df; --acc:#0a7ea4; --bad:#c0392b; }
-@media (prefers-color-scheme: dark) { :root { --bg:#121212; --fg:#ececec; --mute:#9a9a9a; --card:#1d1d1f; --line:#2c2c2e; --acc:#4fc3f7; --bad:#ff6b5b; } }
-* { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.55 -apple-system, system-ui, "Segoe UI", sans-serif; }
-header { position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--line); padding:10px 16px; display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; }
-header b { color:var(--acc); }
-header small { color:var(--mute); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
-main { max-width:860px; margin:0 auto; padding:16px 16px 140px; }
-.m { margin:12px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
-.user { background:var(--card); padding:10px 14px; border-radius:10px; }
-.tool { font:12.5px/1.45 ui-monospace, Menlo, monospace; color:var(--mute); border-left:2px solid var(--acc); padding:2px 0 2px 10px; }
-.tool.failed { border-color:var(--bad); }
-.tool summary { cursor:pointer; color:var(--fg); }
-.tool pre { margin:6px 0 0; max-height:320px; overflow:auto; white-space:pre-wrap; }
-.think { color:var(--mute); font-style:italic; font-size:13px; }
-.status { color:var(--mute); font-size:12px; }
-form { position:fixed; bottom:0; left:0; right:0; background:var(--bg); border-top:1px solid var(--line); padding:12px 16px; }
-.row { max-width:860px; margin:0 auto; display:flex; gap:8px; }
-textarea { flex:1; resize:none; min-height:44px; max-height:200px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--fg); font:inherit; }
-button { border:0; border-radius:10px; padding:0 16px; background:var(--acc); color:#fff; font:inherit; cursor:pointer; }
-button.stop { background:var(--bad); }
-button:disabled { opacity:.45; cursor:default; }
+:root {
+  --bg:#f7f7f5; --panel:#ffffff; --fg:#1b1b1d; --mute:#6b6b70; --faint:#9a9aa0; --card:#efefec; --line:#e3e3df;
+  --acc:#0a6e94; --acc-soft:#e3f1f7; --ok:#2f8a4c; --bad:#c0392b; --bad-soft:#fbeae8; --warn:#a86a00; --warn-soft:#fdf3e1;
+  --code:#f3f3f0; --shadow:0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.06);
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg:#111113; --panel:#18181b; --fg:#ececee; --mute:#a0a0a8; --faint:#6e6e76; --card:#202024; --line:#2c2c31;
+  --acc:#56c1ea; --acc-soft:#16303b; --ok:#5cc27f; --bad:#ff6b5b; --bad-soft:#3a1d1a; --warn:#f0b54a; --warn-soft:#352812;
+  --code:#1d1d21; --shadow:0 1px 2px rgba(0,0,0,.3), 0 4px 16px rgba(0,0,0,.35);
+} }
+* { box-sizing:border-box; }
+html, body { margin:0; background:var(--bg); color:var(--fg); }
+body { font:15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
+button, input, select, textarea { font:inherit; color:inherit; }
+code, pre, .mono { font-family:ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+
+/* header */
+header { position:sticky; top:0; z-index:5; background:color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter:blur(8px);
+  border-bottom:1px solid var(--line); }
+.bar { max-width:900px; margin:0 auto; padding:10px 16px; display:flex; align-items:center; gap:10px; }
+.brand { font-weight:700; letter-spacing:-.01em; color:var(--acc); display:flex; align-items:center; gap:6px; }
+.brand svg { width:18px; height:18px; }
+.title { color:var(--mute); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; flex:1; font-size:14px; }
+.chips { display:flex; gap:6px; flex-wrap:wrap; }
+.chip { font-size:12px; padding:2px 8px; border-radius:999px; background:var(--card); color:var(--mute); white-space:nowrap; }
+.chip.warn { background:var(--warn-soft); color:var(--warn); }
+.btn { border:1px solid var(--line); background:var(--panel); border-radius:8px; padding:6px 12px; cursor:pointer; font-size:14px;
+  display:inline-flex; align-items:center; gap:6px; }
+.btn:hover { border-color:var(--faint); }
+.btn.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+.btn.danger { background:var(--bad); border-color:var(--bad); color:#fff; }
+.btn:disabled { opacity:.45; cursor:default; }
+.btn.icon { padding:6px 8px; }
+.btn svg { width:16px; height:16px; }
+
+/* conversation */
+main { max-width:900px; margin:0 auto; padding:20px 16px 190px; }
+.m { margin:14px 0; overflow-wrap:anywhere; }
+.user { background:var(--acc-soft); padding:10px 14px; border-radius:12px; margin-left:min(15%, 80px); }
+.assistant { padding:0 2px; }
+.assistant > :first-child { margin-top:0; } .assistant > :last-child { margin-bottom:0; }
+.assistant h1, .assistant h2, .assistant h3, .assistant h4 { line-height:1.3; margin:18px 0 8px; }
+.assistant h1 { font-size:1.35em; } .assistant h2 { font-size:1.2em; } .assistant h3 { font-size:1.06em; } .assistant h4 { font-size:1em; }
+.assistant p { margin:8px 0; } .assistant ul, .assistant ol { margin:8px 0; padding-left:24px; } .assistant li { margin:2px 0; }
+.assistant blockquote { margin:8px 0; padding:2px 12px; border-left:3px solid var(--line); color:var(--mute); }
+.assistant a { color:var(--acc); }
+.assistant :not(pre) > code { background:var(--code); border:1px solid var(--line); padding:0 4px; border-radius:4px; font-size:.88em; }
+.tablewrap { overflow-x:auto; margin:10px 0; }
+.assistant table { border-collapse:collapse; font-size:14px; }
+.assistant th, .assistant td { border:1px solid var(--line); padding:5px 10px; text-align:left; vertical-align:top; }
+.assistant th { background:var(--card); font-weight:600; }
+.codeblock { position:relative; margin:10px 0; border:1px solid var(--line); border-radius:8px; background:var(--code); }
+.codeblock .lang { position:absolute; top:6px; left:12px; font-size:11px; color:var(--faint); text-transform:lowercase; }
+.codeblock pre { margin:0; padding:26px 12px 12px; overflow:auto; font-size:13px; line-height:1.5; }
+.copy { position:absolute; top:4px; right:4px; font-size:12px; padding:2px 8px; border-radius:6px; border:1px solid var(--line);
+  background:var(--panel); color:var(--mute); cursor:pointer; opacity:.85; }
+.copy:hover { opacity:1; color:var(--fg); }
+
+.think { color:var(--mute); font-size:13px; }
+.think summary { cursor:pointer; font-style:italic; }
+.think div { white-space:pre-wrap; padding:4px 0 0 14px; border-left:2px solid var(--line); margin-top:4px; }
+
+.tool { border:1px solid var(--line); border-radius:8px; background:var(--panel); font-size:13px; }
+.tool summary { cursor:pointer; padding:7px 10px; display:flex; gap:8px; align-items:center; list-style:none; }
+.tool summary::-webkit-details-marker { display:none; }
+.tool .dot { width:8px; height:8px; border-radius:50%; background:var(--faint); flex:none; }
+.tool.running .dot { background:var(--acc); animation:pulse 1s infinite ease-in-out; }
+.tool.ok .dot { background:var(--ok); } .tool.failed .dot { background:var(--bad); }
+.tool .desc { font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:55%; flex:none; }
+.tool .cmd { color:var(--mute); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; flex:1; }
+.tool .exit { font-size:11px; color:var(--bad); flex:none; }
+.tool pre { margin:0; padding:8px 10px; border-top:1px solid var(--line); max-height:360px; overflow:auto; white-space:pre-wrap; font-size:12.5px; }
+.tool pre.out { color:var(--mute); }
+@keyframes pulse { 50% { opacity:.3; } }
+
+.perm { border:1px solid var(--warn); background:var(--warn-soft); border-radius:10px; padding:12px; }
+.perm .q { font-weight:600; color:var(--warn); }
+.perm .why { color:var(--mute); font-size:13px; }
+.perm pre { margin:8px 0; padding:8px 10px; background:var(--panel); border:1px solid var(--line); border-radius:6px; white-space:pre-wrap; font-size:13px; }
+.perm .acts { display:flex; gap:8px; flex-wrap:wrap; }
+.perm .answer { font-size:13px; color:var(--mute); }
+
+.status { color:var(--faint); font-size:12px; }
+.note { color:var(--mute); font-size:13px; text-align:center; }
+.empty { margin:48px auto; max-width:520px; text-align:center; color:var(--mute); }
+.empty h2 { color:var(--fg); font-size:20px; margin:0 0 6px; }
+.empty .mono { font-size:13px; background:var(--card); padding:2px 8px; border-radius:6px; }
+
+/* composer */
+.composer { position:fixed; bottom:0; left:0; right:0; z-index:5; background:linear-gradient(transparent, var(--bg) 18px); padding:18px 16px 10px; }
+.composer form { max-width:900px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:14px;
+  box-shadow:var(--shadow); padding:8px; display:flex; gap:8px; align-items:flex-end; }
+.composer textarea { flex:1; resize:none; border:0; outline:none; background:transparent; min-height:40px; max-height:220px; padding:8px 8px; line-height:1.5; }
+.meta { max-width:900px; margin:6px auto 0; display:flex; justify-content:space-between; gap:12px; font-size:12px; color:var(--faint); }
+.meta span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.meta #workdir { direction:rtl; text-align:left; } /* a long path keeps its end, the folder name */
+
+/* settings */
+.sheet { position:fixed; inset:0; z-index:10; display:none; }
+.sheet.open { display:block; }
+.sheet .shade { position:absolute; inset:0; background:rgba(0,0,0,.35); }
+.sheet .panel { position:absolute; top:0; right:0; bottom:0; width:min(520px, 100%); background:var(--panel); box-shadow:var(--shadow);
+  display:flex; flex-direction:column; }
+.sheet .head { display:flex; align-items:center; gap:10px; padding:14px 16px; border-bottom:1px solid var(--line); }
+.sheet .head h2 { margin:0; font-size:17px; flex:1; }
+.sheet .body { overflow:auto; padding:8px 16px 16px; flex:1; }
+.sheet .foot { border-top:1px solid var(--line); padding:12px 16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+fieldset { border:0; margin:16px 0 0; padding:0; }
+legend { font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; color:var(--faint); margin-bottom:8px; }
+.field { margin:0 0 12px; }
+.field label { display:block; font-size:13px; font-weight:500; margin-bottom:4px; }
+.field .help { font-size:12px; color:var(--mute); margin-top:3px; }
+.field input, .field select { width:100%; border:1px solid var(--line); background:var(--bg); border-radius:8px; padding:8px 10px; outline:none; }
+.field input:focus, .field select:focus { border-color:var(--acc); }
+.inline { display:flex; gap:8px; } .inline input { flex:1; min-width:0; }
+.keystate { font-size:13px; margin-bottom:6px; }
+.keystate b { font-weight:600; } .keystate .okc { color:var(--ok); } .keystate .badc { color:var(--bad); }
+.msg { font-size:13px; padding:8px 10px; border-radius:8px; margin-top:10px; display:none; white-space:pre-wrap; overflow-wrap:anywhere; }
+.msg.show { display:block; } .msg.ok { background:color-mix(in srgb, var(--ok) 14%, transparent); color:var(--ok); }
+.msg.bad { background:var(--bad-soft); color:var(--bad); } .msg.info { background:var(--card); color:var(--mute); }
+.hidden { display:none !important; }
+
+@media (max-width:640px) {
+  .chips { display:none; }
+  .user { margin-left:0; }
+  .btn .lbl { display:none; }
+  .tool .cmd { display:none; }
+  .tool .desc { max-width:none; flex:1; }
+  .meta #usage { display:none; }
+}
 </style>
 </head>
 <body>
-<header><b>flash</b><small id="info"></small><button id="new" style="margin-left:auto;padding:4px 10px">New session</button></header>
+<header><div class="bar">
+  <span class="brand"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>flash</span>
+  <span class="title" id="title"></span>
+  <span class="chips" id="chips"></span>
+  <button class="btn icon" id="new" title="New session"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg><span class="lbl">New</span></button>
+  <button class="btn icon" id="gear" title="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="lbl">Settings</span></button>
+</div></header>
+
 <main id="log"></main>
-<form id="f"><div class="row">
-  <textarea id="in" placeholder="Ask flash… (Enter sends, Shift+Enter for a new line)" rows="1"></textarea>
-  <button id="send" type="submit">Send</button>
-  <button id="stop" class="stop" type="button" hidden>Stop</button>
-</div></form>
+
+<div class="composer">
+  <form id="f">
+    <textarea id="in" rows="1" placeholder="Ask flash…  (Enter sends · Shift+Enter new line · @file adds a file)"></textarea>
+    <button class="btn primary" id="send" type="submit">Send</button>
+    <button class="btn danger hidden" id="stop" type="button">Stop</button>
+  </form>
+  <div class="meta"><span id="workdir"></span><span id="usage"></span></div>
+</div>
+
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+  <div class="shade" data-close></div>
+  <div class="panel">
+    <div class="head"><h2 id="sheet-title">Settings</h2><button class="btn" data-close>Close</button></div>
+    <div class="body">
+      <p class="help" style="color:var(--mute);font-size:13px;margin:8px 0 0">Saved to <span class="mono">~/.flash/config.json</span>, the same file <span class="mono">flash setup</span> and <span class="mono">/config</span> use. New sessions start with these.</p>
+      <fieldset><legend>Connection</legend>
+        <div class="field"><label for="s-service">Service</label><select id="s-service"></select></div>
+        <div class="field" id="row-base"><label for="s-base">Endpoint</label><input id="s-base" placeholder="https://host/v1" autocomplete="off" spellcheck="false">
+          <div class="help">The base address, ending before <span class="mono">/chat/completions</span>.</div></div>
+        <div class="field" id="row-env"><label for="s-env">Key name</label><input id="s-env" placeholder="MY_API_KEY" autocomplete="off" spellcheck="false">
+          <div class="help">flash keeps keys by name. An environment variable with this name wins over a saved key.</div></div>
+        <div class="field" id="row-key"><label for="s-key">API key</label>
+          <div class="keystate" id="s-keystate"></div>
+          <div class="inline"><input id="s-key" type="password" placeholder="Paste a new key" autocomplete="off" spellcheck="false"><button class="btn" id="s-savekey" type="button">Save key</button></div>
+          <div class="help">Saved in <span class="mono">~/.flash/keys.json</span>, readable only by you. It is never shown again.</div></div>
+      </fieldset>
+      <fieldset><legend>Models</legend>
+        <div class="field"><div class="inline" style="align-items:center"><span class="help" style="flex:1;margin:0" id="s-modelnote">Type a name, or load the list the service offers.</span><button class="btn" id="s-load" type="button">Load models</button></div></div>
+        <datalist id="models"></datalist>
+        <div class="field"><label for="s-model">Main model</label><input id="s-model" list="models" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label for="s-backup">Backup model</label><input id="s-backup" list="models" placeholder="none" autocomplete="off" spellcheck="false">
+          <div class="help">Used automatically when the main model is down or overloaded.</div></div>
+        <div class="field"><label for="s-cheap">Cheap model</label><input id="s-cheap" list="models" placeholder="none: the main model does chores" autocomplete="off" spellcheck="false">
+          <div class="help">For chores: compaction, <span class="mono">/commit</span> messages and subagents.</div></div>
+      </fieldset>
+      <fieldset><legend>Behaviour</legend>
+        <div class="field"><label for="s-effort">Reasoning effort</label><select id="s-effort"></select></div>
+        <div class="field"><label for="s-perm">Permissions</label><select id="s-perm">
+          <option value="auto">auto: ask before risky commands (rm, git push, sudo…)</option>
+          <option value="ask">ask: ask before anything that is not read-only</option>
+          <option value="yolo">yolo: never ask</option></select></div>
+        <div class="field"><label for="s-sandbox">Sandbox</label><select id="s-sandbox">
+          <option value="off">off: commands run with your permissions</option>
+          <option value="workspace-write">workspace-write: writes only inside the working folder</option>
+          <option value="read-only">read-only: no writes at all</option></select></div>
+      </fieldset>
+      <div class="msg" id="s-msg"></div>
+    </div>
+    <div class="foot">
+      <button class="btn primary" id="s-save" type="button">Save</button>
+      <button class="btn" id="s-check" type="button">Test connection</button>
+      <button class="btn hidden" id="s-newsession" type="button">Start a new session with these</button>
+    </div>
+  </div>
+</div>
+
 <script>
-const T = "__TOKEN__", log = document.getElementById("log"), input = document.getElementById("in");
-const api = (p, body) => fetch(p + "?t=" + T, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {}).then(r => r.json());
-let cur = null, think = null, tool = null;
-function add(cls, text) { const d = document.createElement("div"); d.className = "m " + cls; d.textContent = text; log.appendChild(d); return d; }
-function busy(b) { document.getElementById("send").disabled = b; document.getElementById("stop").hidden = !b; }
-function scroll() { window.scrollTo(0, document.body.scrollHeight); }
+const T = "__TOKEN__";
+const $ = id => document.getElementById(id);
+const log = $("log"), input = $("in");
+const api = (p, body) => fetch(p + "?t=" + T, body !== undefined ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {})
+  .then(r => r.json());
+
+/* ---------- markdown: escape first, then a small, safe subset ---------- */
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function inline(s) {
+  const codes = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return "\u0000" + (codes.length - 1) + "\u0000"; });
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+       .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>")
+       .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + codes[+i] + "</code>");
+}
+function blocks(text) {
+  const lines = esc(text).split("\n"), out = [];
+  let i = 0;
+  const isTableSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+  const cells = l => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => inline(c.trim()));
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { i++; continue; }
+    let h = l.match(/^(#{1,4})\s+(.*)$/);
+    if (h) { out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); i++; continue; }
+    if (l.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const head = cells(l); i += 2; const rows = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) rows.push(cells(lines[i++]));
+      out.push('<div class="tablewrap"><table><thead><tr>' + head.map(c => `<th>${c}</th>`).join("") + "</tr></thead><tbody>" +
+        rows.map(r => "<tr>" + r.map(c => `<td>${c}</td>`).join("") + "</tr>").join("") + "</tbody></table></div>");
+      continue;
+    }
+    if (/^\s*([-*•]|\d+[.)])\s+/.test(l)) {
+      const ordered = /^\s*\d+[.)]/.test(l), items = [];
+      while (i < lines.length && /^\s*([-*•]|\d+[.)])\s+/.test(lines[i])) {
+        let item = lines[i++].replace(/^\s*([-*•]|\d+[.)])\s+/, "");
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*•]|\d+[.)])\s+/.test(lines[i])) item += " " + lines[i++].trim();
+        items.push(`<li>${inline(item)}</li>`);
+      }
+      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`); continue;
+    }
+    if (/^&gt;\s?/.test(l)) {
+      const q = []; while (i < lines.length && /^&gt;\s?/.test(lines[i])) q.push(lines[i++].replace(/^&gt;\s?/, ""));
+      out.push(`<blockquote>${inline(q.join("<br>"))}</blockquote>`); continue;
+    }
+    const p = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,4})\s/.test(lines[i]) && !/^\s*([-*•]|\d+[.)])\s+/.test(lines[i]) && !/^&gt;/.test(lines[i])
+           && !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))) p.push(lines[i++]);
+    out.push(`<p>${inline(p.join("<br>"))}</p>`);
+  }
+  return out.join("");
+}
+function md(text) {
+  const parts = text.split(/^```/m); let html = "";
+  // even parts are prose, odd parts are fenced code ("lang\ncode..."); an unclosed fence still shows as code
+  parts.forEach((part, n) => {
+    if (n % 2 === 0) { html += blocks(part); return; }
+    const nl = part.indexOf("\n"), lang = nl < 0 ? "" : part.slice(0, nl).trim(), code = nl < 0 ? "" : part.slice(nl + 1).replace(/\n$/, "");
+    html += `<div class="codeblock">${lang ? `<span class="lang">${esc(lang)}</span>` : ""}<button class="copy" type="button">Copy</button><pre><code>${esc(code)}</code></pre></div>`;
+  });
+  return html;
+}
+
+/* ---------- conversation ---------- */
+let cur = null, think = null, tool = null, pending = false;
+function el(tag, cls, text) { const d = document.createElement(tag); if (cls) d.className = cls; if (text !== undefined) d.textContent = text; return d; }
+function add(node) { $("empty")?.remove(); log.appendChild(node); return node; }
+function busy(b) { $("send").classList.toggle("hidden", b); $("stop").classList.toggle("hidden", !b); }
+function nearBottom() { return window.innerHeight + window.scrollY >= document.body.scrollHeight - 160; }
+function scroll(force) { if (force || nearBottom()) window.scrollTo(0, document.body.scrollHeight); }
+function userMsg(text) { const d = add(el("div", "m user assistant")); d.innerHTML = md(text); return d; }
+function assistant(text) { const d = add(el("div", "m assistant")); d.dataset.raw = text || ""; d.innerHTML = md(d.dataset.raw); return d; }
+function paint() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; if (cur) cur.innerHTML = md(cur.dataset.raw); scroll(); }); } }
+function toolCard(desc, command, running) {
+  const d = add(el("details", "m tool" + (running ? " running" : "")));
+  const s = el("summary"); s.append(el("span", "dot"), el("span", "desc", desc || "bash"), el("span", "cmd mono", "$ " + (command || "").split("\n")[0]));
+  d.append(s, el("pre", "mono", "$ " + (command || ""))); return d;
+}
+function empty() {
+  const e = el("div", "empty"); e.id = "empty";
+  e.innerHTML = '<h2>What should flash work on?</h2><p>It works in <span class="mono" id="emptydir"></span> with one tool, bash, and asks before risky commands.</p>';
+  log.appendChild(e); $("emptydir").textContent = $("workdir").textContent || "this folder";
+}
 function render(e) {
   if (e.type === "history") {
-    if (e.role === "call" || e.role === "tool") { const d = add("tool", ""); d.textContent = e.text.slice(0, 2000); }
-    else add(e.role === "user" ? "user" : "assistant", e.text);
-  } else if (e.type === "user") { add("user", e.text); cur = think = null; }
-  else if (e.type === "text") { think = null; if (!cur) cur = add("assistant", ""); cur.textContent += e.delta; }
-  else if (e.type === "thinking") { if (!think) think = add("think", ""); think.textContent += e.delta; }
-  else if (e.type === "tool_start") {
-    cur = think = null; tool = document.createElement("details"); tool.className = "m tool";
-    tool.innerHTML = "<summary></summary><pre></pre>"; tool.querySelector("summary").textContent = "● " + (e.description || "bash") + "  $ " + e.command.split("\n")[0].slice(0, 120);
-    log.appendChild(tool);
-  } else if (e.type === "tool_end" && tool) {
-    tool.querySelector("pre").textContent = e.output; if (e.exit !== 0 || e.killed) tool.classList.add("failed"); tool = null;
-  } else if (e.type === "status") { add("status", e.line); cur = null; }
-  else if (e.type === "info" || e.type === "retry" || e.type === "context_edit") add("status", e.message || ("✎ transcript edited: " + e.before + " → " + e.after + " items"));
+    if (e.role === "call") { const nl = e.text.indexOf("\n"); toolCard(e.text.slice(0, nl) || "bash", e.text.slice(nl + 1).replace(/^\$ /, ""), false).classList.add("ok"); }
+    else if (e.role === "tool") { const last = log.lastElementChild; if (last && last.classList.contains("tool")) last.append(el("pre", "mono out", e.text.slice(0, 4000))); }
+    else if (e.role === "user") userMsg(e.text);
+    else assistant(e.text);
+  } else if (e.type === "user") { userMsg(e.text); cur = think = null; scroll(true); }
+  else if (e.type === "text") { think = null; if (!cur) cur = assistant(""); cur.dataset.raw += e.delta; paint(); return; }
+  else if (e.type === "thinking") {
+    if (!think) { think = add(el("details", "m think")); think.append(el("summary", "", "Thinking…"), el("div")); }
+    think.lastChild.textContent += e.delta;
+  } else if (e.type === "tool_start") { cur = think = null; tool = toolCard(e.description, e.command, true); }
+  else if (e.type === "tool_end" && tool) {
+    tool.classList.remove("running"); const bad = e.exit !== 0 || e.killed; tool.classList.add(bad ? "failed" : "ok");
+    if (bad) tool.querySelector("summary").append(el("span", "exit", e.killed ? "stopped" : "exit " + e.exit));
+    tool.append(el("pre", "mono out", e.output || "(no output)")); tool = null;
+  } else if (e.type === "status") { cur = null; $("usage").textContent = e.line.replace(/^turn \d+ \| /, ""); }
+  else if (e.type === "info" || e.type === "retry" || e.type === "context_edit")
+    add(el("div", "m status", e.message || ("transcript edited: " + e.before + " → " + e.after + " items")));
   else if (e.type === "permission") {
-    const d = add("tool", ""); d.id = "perm" + e.id;
-    d.innerHTML = "<div>? allow this command? <i></i></div><pre></pre><button data-a=allow>Yes</button> <button data-a=always>Always here</button> <button data-a=deny class=stop>No</button>";
-    d.querySelector("i").textContent = e.reason; d.querySelector("pre").textContent = "$ " + e.command;
-    d.querySelectorAll("button").forEach(b => b.onclick = () => api("/api/approve", {id: e.id, answer: b.dataset.a}));
+    const d = add(el("div", "m perm")); d.id = "perm" + e.id;
+    d.append(el("div", "q", "Allow this command?"), el("div", "why", e.reason || ""), el("pre", "mono", "$ " + e.command));
+    const acts = el("div", "acts");
+    [["allow", "Allow once", "primary"], ["always", "Always allow here", ""], ["deny", "Deny", "danger"]].forEach(([a, label, cls]) => {
+      const b = el("button", "btn " + cls, label); b.type = "button"; b.onclick = () => api("/api/approve", {id: e.id, answer: a}); acts.append(b);
+    });
+    d.append(acts); scroll(true);
   } else if (e.type === "permission_answered") {
-    const d = document.getElementById("perm" + e.id); if (d) d.querySelectorAll("button").forEach(b => b.remove());
-    if (d) d.appendChild(document.createTextNode("→ " + e.answer));
-  }
-  else if (e.type === "done") { busy(false); if (e.status !== "done") add("status", e.status + ": " + e.summary); refresh(false); }
-  else if (e.type === "reload") { refresh(true); }
+    const d = $("perm" + e.id); if (d) { d.querySelector(".acts")?.remove(); d.append(el("div", "answer", e.answer === "deny" ? "Denied" : e.answer === "always" ? "Allowed, always here" : "Allowed once")); }
+  } else if (e.type === "done") {
+    busy(false); cur = think = tool = null;
+    if (e.status !== "done") add(el("div", "m status", e.status + (e.summary ? ": " + e.summary : "")));
+    refresh(false);
+  } else if (e.type === "reload") refresh(true);
   scroll();
+}
+function chips(info) {
+  const c = $("chips"); c.replaceChildren();
+  [[info.model, ""], [info.effort && "effort " + info.effort, ""], [info.permissions && info.permissions !== "auto" && "permissions " + info.permissions, info.permissions === "yolo" ? "warn" : ""],
+   [info.sandbox && info.sandbox !== "off" && "sandbox " + info.sandbox, ""]].forEach(([t, cls]) => { if (t) c.append(el("span", "chip " + cls, t)); });
 }
 function refresh(full) {
   api("/api/state").then(s => {
-    document.getElementById("info").textContent = [s.info.title, s.info.model, s.info.workdir, s.info.status].filter(Boolean).join(" · ");
-    if (full) { log.innerHTML = ""; cur = think = tool = null; s.history.forEach(render); }
+    const i = s.info || {};
+    $("title").textContent = i.title || ""; $("workdir").textContent = i.workdir || ""; $("usage").textContent = (i.status || "").replace(/^turn \d+ \| /, ""); chips(i);
+    if (full) { log.replaceChildren(); cur = think = tool = null; s.history.forEach(render); if (!s.history.length) empty(); scroll(true); }
     busy(s.busy);
   });
 }
+log.addEventListener("click", ev => {
+  const b = ev.target.closest(".copy"); if (!b) return;
+  navigator.clipboard.writeText(b.parentElement.querySelector("code").textContent).then(() => { b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); });
+});
 const es = new EventSource("/api/events?t=" + T);
 es.onmessage = m => render(JSON.parse(m.data));
-document.getElementById("f").onsubmit = ev => { ev.preventDefault(); const text = input.value.trim(); if (!text) return; input.value = ""; busy(true); api("/api/send", {text}); };
-input.addEventListener("keydown", ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); document.getElementById("f").requestSubmit(); } });
-document.getElementById("stop").onclick = () => api("/api/stop", {});
-document.getElementById("new").onclick = () => api("/api/new", {});
+function grow() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; }
+input.addEventListener("input", grow);
+if (window.matchMedia("(max-width: 640px)").matches) input.placeholder = "Ask flash…";
+$("f").onsubmit = ev => { ev.preventDefault(); const text = input.value.trim(); if (!text) return; input.value = ""; grow(); busy(true); api("/api/send", {text}); };
+input.addEventListener("keydown", ev => { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("f").requestSubmit(); } });
+$("stop").onclick = () => api("/api/stop", {});
+$("new").onclick = () => api("/api/new", {});
+
+/* ---------- settings ---------- */
+let S = null;
+const svc = () => S.services.find(s => s.id === $("s-service").value);
+function msg(text, kind) { const m = $("s-msg"); m.textContent = text; m.className = "msg show " + kind; }
+function keystate(k) {
+  const d = $("s-keystate"); d.replaceChildren();
+  if (!k || !k.env) return;
+  const ok = !/NOT/.test(k.state || "");
+  d.append(el("b", ok ? "okc" : "badc", ok ? "✓ " : "✗ "), document.createTextNode(k.env + " " + (k.state || "") + (k.hint ? " (" + k.hint + ")" : "")));
+}
+function showRows() {
+  const s = svc(); const custom = s.id === "custom", nokey = !s.key_env;
+  $("row-base").classList.toggle("hidden", !custom); $("row-env").classList.toggle("hidden", !custom || nokey); $("row-key").classList.toggle("hidden", nokey);
+  if (!custom) $("s-env").value = s.key_env || "";
+  if (S.current.service !== s.id) keystate({env: $("s-env").value || s.key_env, state: "will be checked when you save a key or load models"});
+  else keystate(S.current.key);
+}
+function connection() { return {service: $("s-service").value, api_base: $("s-base").value, api_key_env: $("s-env").value}; }
+function openSettings() {
+  $("sheet").classList.add("open"); $("s-msg").className = "msg"; $("s-newsession").classList.add("hidden");
+  api("/api/settings").then(r => {
+    S = r.data; const c = S.current;
+    $("s-service").replaceChildren(...S.services.map(s => { const o = el("option", "", s.label); o.value = s.id; return o; }));
+    $("s-effort").replaceChildren(...S.efforts.map(e => { const o = el("option", "", e); o.value = e; return o; }));
+    $("s-service").value = c.service; $("s-base").value = c.api_base || ""; $("s-env").value = (c.key && c.key.env) || "";
+    $("s-model").value = c.model || ""; $("s-backup").value = c.backup_model || ""; $("s-cheap").value = c.chore_model || "";
+    $("s-effort").value = c.reasoning_effort || "high"; $("s-perm").value = c.permissions; $("s-sandbox").value = c.sandbox;
+    $("s-key").value = ""; showRows(); $("s-service").focus();
+  });
+}
+function closeSettings() { $("sheet").classList.remove("open"); if (location.hash === "#settings") history.replaceState(null, "", location.pathname + location.search); }
+$("gear").onclick = openSettings;
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = closeSettings);
+document.addEventListener("keydown", ev => { if (ev.key === "Escape" && $("sheet").classList.contains("open")) closeSettings(); });
+$("s-service").onchange = () => { $("s-env").value = svc().key_env || ""; showRows(); };
+$("s-savekey").onclick = () => {
+  const key = $("s-key").value.trim(); if (!key) { msg("Paste a key first.", "bad"); return; }
+  api("/api/settings/key", {env: $("s-env").value || svc().key_env, key}).then(r => {
+    $("s-key").value = "";
+    if (r.ok) { keystate(r.data); msg("Key saved.", "ok"); } else msg(r.error, "bad");
+  });
+};
+$("s-load").onclick = () => {
+  const b = $("s-load"); b.disabled = true; $("s-modelnote").textContent = "Asking the service…";
+  api("/api/settings/models", connection()).then(r => {
+    b.disabled = false;
+    if (!r.ok) { $("s-modelnote").textContent = "Could not list models. Check the endpoint and key; you can still type names."; msg(r.error, "bad"); return; }
+    $("models").replaceChildren(...r.data.models.map(m => { const o = el("option"); o.value = m; return o; }));
+    $("s-modelnote").textContent = r.data.models.length + " models offered. Start typing to pick one."; keystate(r.data.key);
+  }).catch(() => { b.disabled = false; });
+};
+$("s-save").onclick = () => {
+  const body = Object.assign(connection(), {model: $("s-model").value, backup_model: $("s-backup").value, chore_model: $("s-cheap").value,
+    reasoning_effort: $("s-effort").value, permissions: $("s-perm").value, sandbox: $("s-sandbox").value});
+  api("/api/settings", body).then(r => {
+    if (!r.ok) { msg(r.error, "bad"); return; }
+    S = r.data; keystate(S.current.key);
+    msg("Saved as your defaults. This session keeps its settings; new sessions use the saved ones.", "ok");
+    $("s-newsession").classList.remove("hidden");
+  });
+};
+$("s-check").onclick = () => {
+  const b = $("s-check"); b.disabled = true; msg("Sending one short request with the saved settings…", "info");
+  api("/api/settings/check", {}).then(r => { b.disabled = false; const d = r.data || {}; msg((d.ok ? "✓ " : "✗ ") + d.model + ": " + d.message, d.ok ? "ok" : "bad"); })
+    .catch(() => { b.disabled = false; });
+};
+$("s-newsession").onclick = () => { api("/api/new", {}).then(() => closeSettings()); };
+
+window.addEventListener("hashchange", () => { if (location.hash === "#settings") openSettings(); });
 refresh(true);
+if (location.hash === "#settings") openSettings();
 </script>
 </body>
 </html>

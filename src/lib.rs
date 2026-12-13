@@ -37,3 +37,4 @@ pub mod trace;
 pub mod tui;
 pub mod ui;
 pub mod web;
+pub mod websettings;
