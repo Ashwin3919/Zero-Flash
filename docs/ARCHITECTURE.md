@@ -27,7 +27,7 @@ Contents
 
 ## 1. Design principles
 
-- **The model decides.** One tool (`bash`), a ~350-word prompt (`src/prompt.md`: Freehand's, plus short notes on outside services and on changing its own settings), no planner,
+- **The model decides.** One tool (`bash`), a ~430-word prompt (`src/prompt.md`: Freehand's, plus short notes on outside services and on changing its own settings and prompt), no planner,
   no tool zoo. Features that need the model's cooperation are offered as plain text in its context (skills, MCP,
   subagents), and reached through bash.
 - **The model owns its context.** The transcript is a JSON file the model may edit through bash; the next request
@@ -296,6 +296,13 @@ binary, so a different `flash` on PATH is never reached by mistake.
 
 The system prompt is `prompt.md` with `{transcript_path}` and `{image_part}` filled in, plus the interactive
 paragraph in chat, plus the progress-updates section when enabled.
+
+Which `prompt.md` (`prompts.rs`): a session copies it once, from the first approved one of `<repo>/.flash/prompt.md`,
+`~/.flash/prompt.md` and the built-in `src/prompt.md`, and records where it came from in `prompt.source`. A file is
+approved when its SHA-256 matches the one saved in `~/.flash/config.json` (`projects.<repo>.prompt_sha`,
+`global_prompt_sha`). `/prompt edit`, `/prompt trust`, and approving a command that the gate classified as a prompt
+change (`permissions::guard`) save the hash. Every bash call compares the files' hashes before and after, so a change
+made any other way is caught and stays unapproved. `/restart` rewrites the session's copy and reopens the session.
 
 ## 10. Compaction
 

@@ -57,6 +57,27 @@ In a chat, type `/help` for all commands. The ones you will use most:
 
 `@path/to/file` adds a file to your message. `!command` runs a shell command yourself. `Esc` stops a turn.
 
+## What only flash does
+
+**It changes its own settings when you ask.** Say "use the cheaper model" or "think harder from now on" and flash
+runs `flash config set` itself. Settings that limit what it may do (permissions, sandbox, cost caps) still need
+your approval every time.
+
+**You can change its system prompt: for one folder or for all of them.** Say "from now on, always answer in
+bullets; make that permanent here" and flash edits the prompt file, you approve the change, and `/restart` loads it
+without losing the conversation. Or do it yourself:
+
+| Command | What it does |
+|---|---|
+| `/prompt` | where this session's prompt comes from |
+| `/prompt edit` | edit this folder's prompt (`<repo>/.flash/prompt.md`); `/prompt edit global` edits yours (`~/.flash/prompt.md`) |
+| `/prompt reset` | go back to the built-in prompt here (`/prompt reset global` for yours) |
+| `/restart` | reload the session with the current prompt, keeping the conversation |
+
+A folder's prompt wins over yours, and yours over the built-in one. A prompt file is used only after you approve its
+exact text. Editing it with `/prompt edit` or approving flash's change counts. A file that arrives with a cloned
+repository, or changes any other way, is not used until you run `/prompt trust` (or `/prompt trust global`).
+
 ## Safety
 
 flash runs real commands with your permissions.

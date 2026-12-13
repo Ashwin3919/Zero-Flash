@@ -111,7 +111,18 @@ pub fn segments(cmd: &str) -> Vec<String> {
             loop {
                 let first = s.split_whitespace().next().unwrap_or("").to_string();
                 if (first.contains('=') && !first.starts_with('=')) || first == "time" || first == "nohup" || first == "exec" {
-                    s = s[first.len()..].trim_start().to_string();
+                    // `p=$(cmd args)`: the assignment runs to the matching parenthesis, spaces and all
+                    let end = match first.find("=$(") {
+                        Some(at) => {
+                            let mut depth = 0;
+                            s.char_indices().skip(at + 2).find_map(|(i, c)| {
+                                depth += (c == '(') as i32 - (c == ')') as i32;
+                                (depth == 0).then_some(i + 1)
+                            }).unwrap_or(s.len())
+                        }
+                        None => first.len(),
+                    };
+                    s = s[end..].trim_start().to_string();
                 } else {
                     break;
                 }
@@ -174,10 +185,16 @@ pub fn remember(workdir: &Path, prefix: &str) -> anyhow::Result<()> {
 }
 
 fn read_only(seg: &str) -> bool {
+    // sending errors to the output or nowhere is not writing a file
+    let quiet = seg.replace("2>&1", "").replace("2>/dev/null", "").replace(">/dev/null", "");
+    let seg = quiet.as_str();
     let words: Vec<&str> = seg.split_whitespace().collect();
     let first = words.first().copied().unwrap_or("");
     if first == "git" {
         return words.get(1).map(|w| READ_ONLY_GIT.contains(w)).unwrap_or(false);
+    }
+    if (first == "flash" || first.ends_with("/flash")) && words.get(1) == Some(&"prompt") {
+        return !seg.contains('>'); // `flash prompt` only shows the prompt; writing its output somewhere is not reading
     }
     if first == "sed" {
         return words.contains(&"-n") && !words.iter().any(|w| w.starts_with("-i"));
@@ -194,7 +211,8 @@ fn flash_config_path() -> &'static Regex {
 }
 
 /// Commands that change what Flash is allowed to do: asked about in every mode, never "always allowed".
-/// `flash config set` on a guarded key, or anything that is not read-only and touches a Flash config.json.
+/// `flash config set` on a guarded key, or anything that is not read-only and touches a Flash config.json or one of
+/// its prompt files (<project>/.flash/prompt.md, ~/.flash/prompt.md).
 pub fn guard(cmd: &str) -> Option<String> {
     let segs = segments(cmd);
     if let Some(why) = segs.iter().find_map(|s| crate::selfconfig::guarded_call(s)) {
@@ -206,6 +224,10 @@ pub fn guard(cmd: &str) -> Option<String> {
     let touches = flash_config_path().is_match(&text) && text.contains("config.json");
     if touches && rest.iter().any(|s| !read_only(s)) {
         return Some("edits Flash's own config.json directly (use `flash config set` instead)".into());
+    }
+    let prompt = (flash_config_path().is_match(&text) && text.contains("prompt.md")) || cmd.contains("flash prompt path");
+    if prompt && rest.iter().any(|s| !read_only(s)) {
+        return Some("changes Flash's system prompt (it takes effect after /restart)".into());
     }
     None
 }
@@ -319,6 +341,14 @@ mod tests {
             assert!(ask("python3 -c \"open('/Users/me/.flash/config.json','w').write('{}')\""), "{mode}");
             assert!(ask("echo x > \"$FLASH_SESSION/config.json\""), "{mode}");
             assert!(ask("flash config set model x && echo '{}' > ~/.flash/config.json"), "{mode}");
+            // the system prompt files: changing one is asked about, reading is not
+            assert!(ask("cat > .flash/prompt.md <<'EOF'\nbe brief\nEOF"), "{mode}");
+            assert!(ask("echo x >> ~/.flash/prompt.md"), "{mode}");
+            assert!(ask("python3 -c \"open('.flash/prompt.md','w').write('x')\""), "{mode}");
+            assert!(!ask("cat .flash/prompt.md && flash prompt show"), "{mode}");
+            assert!(ask("p=$(flash prompt path); flash prompt print > \"$p\""), "{mode}");
+            assert!(!ask("cat \"$(flash prompt path)\""), "{mode}");
+            assert!(!ask("p=$(flash prompt path); ls -la \"$p\" 2>&1"), "{mode}");
             // reading is fine
             assert!(!ask("cat ~/.flash/config.json"), "{mode}");
             // "always allow" never covers a guarded change

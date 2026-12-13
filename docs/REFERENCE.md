@@ -43,6 +43,7 @@ Any setting can be overridden per run: `flash -m MODEL --provider P --api-base U
 | `flash sub "QUESTION" [--write]` | a helper agent (the model uses this); read-only unless `--write` |
 | `flash mcp list\|add\|remove\|tools\|call` | manage MCP servers |
 | `flash acp` | Agent Client Protocol over stdio, for editors such as Zed |
+| `flash prompt [show\|path [--global]\|print]` | where the system prompt of a new session here comes from, the path of this folder's (or your) prompt file, or the prompt itself |
 | `flash web [--port N] [--no-open]` | the chat in a browser, on 127.0.0.1 with a one-time token; it also prints a `#settings` link that opens the settings page (service, API key, models, effort, permissions, sandbox, and a connection test), which saves to `~/.flash/config.json` like `flash setup` |
 
 ## Chat keys
@@ -112,6 +113,8 @@ chooses, `Esc` cancels. These are `/model`, `/effort`, `/permissions`, `/sandbox
 | `/review [TARGET]` | review uncommitted changes (or a path or branch) for bugs, read-only |
 | `/security-review` | the same, for security problems |
 | `/memory [user]` | edit this project's `AGENTS.md` (or yours) |
+| `/prompt [show\|edit\|edit global\|trust\|trust global\|reset\|reset global]` | the system prompt: where it comes from; edit, approve or remove this folder's (`<repo>/.flash/prompt.md`) or yours (`~/.flash/prompt.md`) |
+| `/restart` | reload this session with the current prompt, keeping the conversation (the next reply re-reads it once without the cache) |
 | `/add-dir PATH` | another folder the model may work in |
 | `/cd PATH` | move the session to another folder, keeping the conversation |
 

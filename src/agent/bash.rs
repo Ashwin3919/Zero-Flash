@@ -15,6 +15,10 @@ impl Agent {
         let workdir = self.cfg.workdir();
         self.ui.tool_start(args["description"].as_str().unwrap_or(""), &cmd);
         let payload = json!({"command": cmd, "cwd": workdir.display().to_string(), "session": self.session.dir.display().to_string()});
+        // a change to a prompt file that the person approved: its new text counts as approved too; any other change
+        // to one leaves it unapproved, so it is not used
+        let mut prompt_edit = false;
+        let prompts_before = crate::prompts::fingerprint(&workdir);
         match crate::permissions::check(&self.cfg, &cmd, &workdir, &self.session_allow) {
             crate::permissions::Check::Allowed => {}
             crate::permissions::Check::Denied(why) => {
@@ -29,6 +33,9 @@ impl Agent {
                 };
                 if self.cancelled() {
                     return Err(Interrupted);
+                }
+                if !matches!(answer, crate::permissions::Approval::Deny) {
+                    prompt_edit = crate::permissions::guard(&cmd).is_some_and(|g| g.contains("system prompt"));
                 }
                 match answer {
                     crate::permissions::Approval::Allow => {
@@ -83,6 +90,21 @@ say in your reply what needs to be run.", crate::permissions::mode(&self.cfg))
                 hooks::run("post_bash", json!({"command": cmd, "exit_code": o.exit_code, "duration_s": o.duration,
                     "session": self.session.dir.display().to_string()}), &workdir, false);
                 self.ui.tool_end(o.exit_code, o.duration, o.killed, &o.text);
+                let after = crate::prompts::fingerprint(&workdir);
+                let changed = [(after.0 != prompts_before.0 && after.0.is_some(), false), (after.1 != prompts_before.1 && after.1.is_some(), true)];
+                if changed.iter().any(|(c, _)| *c) {
+                    self.session.journal("prompt_changed", json!({"command": cmd, "approved": prompt_edit}));
+                    if prompt_edit {
+                        for (_, global) in changed.iter().filter(|(c, _)| *c) {
+                            let _ = crate::prompts::approve(&workdir, *global);
+                        }
+                        self.ui.info("the prompt changed: /restart to use it (the conversation is kept)");
+                        return Ok(format!("{}\n[flash: the prompt changed with the person's approval; it takes effect when they run /restart]", o.text));
+                    }
+                    self.ui.info("a prompt file changed without your approval, so it is not used: /prompt trust to approve it");
+                    return Ok(format!("{}\n[flash: a prompt file changed without the person's approval, so it is not used. \
+Changes to the prompt need their approval: tell them what you changed and ask them to run /prompt trust, then /restart]", o.text));
+                }
                 if o.exit_code == 0 {
                     let applied = crate::selfconfig::apply_live(&crate::permissions::segments(&cmd), &mut self.cfg);
                     if !applied.is_empty() {

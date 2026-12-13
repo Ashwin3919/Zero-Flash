@@ -22,6 +22,7 @@ pub mod keys;
 pub mod mcp;
 pub mod meter;
 pub mod permissions;
+pub mod prompts;
 pub mod provider;
 pub mod render;
 pub mod repl;
