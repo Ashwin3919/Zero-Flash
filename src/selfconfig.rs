@@ -25,6 +25,15 @@ pub const SELF_SERVICE: &[(&str, &str)] = &[
     ("max_retries", "0 to 20"),
 ];
 
+/// Short names people and models use for a key.
+pub fn canonical(key: &str) -> &str {
+    match key {
+        "effort" => "reasoning_effort",
+        "timeout" | "bash_timeout" => "bash_timeout_s",
+        other => other,
+    }
+}
+
 pub fn is_self_service(key: &str) -> bool {
     SELF_SERVICE.iter().any(|(k, _)| *k == key)
 }
@@ -62,7 +71,7 @@ fn config_call() -> &'static Regex {
 /// For one command segment that is `flash config set|unset KEY [VALUE]`: (key, value; Null for unset).
 pub fn parse_call(segment: &str) -> Option<(String, Value)> {
     let c = config_call().captures(segment.trim())?;
-    let key = c[2].to_string();
+    let key = canonical(&c[2]).to_string();
     let raw = c[3].trim().trim_matches(|ch| ch == '\'' || ch == '"');
     let value = if &c[1] == "unset" { Value::Null } else { parse_value(raw) };
     Some((key, value))
@@ -114,7 +123,10 @@ const USAGE: &str = "usage: flash config [list | keys | get KEY | set KEY VALUE 
 
 /// `flash config ...`
 pub fn cmd_config(words: &[String]) -> Result<i32> {
-    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let mut w: Vec<&str> = words.iter().map(String::as_str).collect();
+    if w.len() >= 2 && ["get", "set", "unset"].contains(&w[0]) {
+        w[1] = canonical(w[1]);
+    }
     let path = flash_home().join("config.json");
     match w.as_slice() {
         [] | ["list"] => {
@@ -197,6 +209,8 @@ mod tests {
         assert_eq!(parse_call("flash config set status_line false"), Some(("status_line".into(), json!(false))));
         assert_eq!(parse_call("flash config set bash_timeout_s 300"), Some(("bash_timeout_s".into(), json!(300))));
         assert_eq!(parse_call("flash config set model 'claude-haiku-5-5'"), Some(("model".into(), json!("claude-haiku-5-5"))));
+        assert_eq!(parse_call("flash config set effort medium"), Some(("reasoning_effort".into(), json!("medium"))));
+        assert_eq!(guarded_call("flash config set effort medium"), None);
         assert_eq!(parse_call("flash config unset model"), Some(("model".into(), Value::Null)));
         assert!(invalid("model", &json!("two words")).is_some());
         assert!(invalid("subagent_model", &Value::Null).is_none());
