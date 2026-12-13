@@ -4,7 +4,8 @@
 //! and ask; that part is a `TurnView`.
 
 use super::{idle, short_line, view_session, Ask, Repl};
-use crate::agent::{Interrupted, Status};
+use crate::agent::{Aside, AsideAnswer, Interrupted, Status};
+use crate::session::Meta;
 use crate::app::submit;
 use crate::keys::Key;
 use crate::permissions::Approval;
@@ -12,7 +13,7 @@ use crate::tui::{Editor, Input};
 use anyhow::Result;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -23,7 +24,18 @@ pub(super) struct Watch<'a> {
     cancel: &'a AtomicBool,
     inbox: &'a Mutex<Vec<String>>,
     later: &'a mut Vec<String>,
+    /// /btw while the turn runs: answered on its own thread, shown as soon as it arrives.
+    aside: Aside,
+    asides: &'a Sender<AsideDone>,
+    answers: &'a Receiver<AsideDone>,
+    pending: &'a mut usize,
+    /// Side answers that arrived during the turn, counted in the session's cost once the turn ends.
+    answered: &'a mut Vec<AsideAnswer>,
+    theme: crate::ui::Theme,
 }
+
+/// A side question and its answer.
+pub(super) type AsideDone = (String, Result<AsideAnswer, String>);
 
 /// Where a message typed during a turn went.
 pub(super) enum Queued {
@@ -31,6 +43,8 @@ pub(super) enum Queued {
     Later,
     /// A message: the model gets it before its next step.
     Inbox,
+    /// /btw: answered now, beside the running turn.
+    Aside,
 }
 
 impl Watch<'_> {
@@ -43,7 +57,27 @@ impl Watch<'_> {
         true
     }
 
+    /// Show side answers that have arrived.
+    pub fn show_answers(&mut self) {
+        while let Ok((q, r)) = self.answers.try_recv() {
+            *self.pending = self.pending.saturating_sub(1);
+            print_aside(&q, &r, self.theme);
+            if let Ok(a) = r {
+                self.answered.push(a);
+            }
+        }
+    }
+
     pub fn queue(&mut self, msg: String) -> Queued {
+        if let Some(q) = msg.strip_prefix("/btw ").map(str::trim).filter(|q| !q.is_empty()) {
+            let (q, aside, tx) = (q.to_string(), self.aside.clone(), self.asides.clone());
+            *self.pending += 1;
+            std::thread::spawn(move || {
+                let r = aside.ask(&q);
+                let _ = tx.send((q, r));
+            });
+            return Queued::Aside;
+        }
         if msg.starts_with('/') || msg.starts_with('!') {
             self.later.push(msg);
             Queued::Later
@@ -85,6 +119,11 @@ impl Repl {
     /// Submit the message (with @mentions and images), run turns until no queued message is left, then show what
     /// changed. Returns the last reply.
     fn drive(&mut self, text: &str, view: &mut dyn TurnView) -> Result<String> {
+        crate::tui::clear_finished(&self.agent.session.state_dir.join("running"));
+        let started = std::time::Instant::now();
+        let m = &self.agent.session;
+        let before = (m.n(Meta::Turn), m.n(Meta::InputTokens), m.n(Meta::OutputTokens));
+        let mut stopped = false;
         let (full, images) = self.prepare_message(text);
         submit(&mut self.agent, &full, &images)?;
         let mut reply = String::new();
@@ -99,11 +138,12 @@ impl Repl {
                 Err(Interrupted) => {
                     self.agent.interrupted()?;
                     self.say("turn stopped");
+                    stopped = true;
                 }
             }
             // messages queued after the model's last step start the next turn; a stopped turn keeps them queued
             let left = self.agent.take_queued();
-            if left.is_empty() || self.cancel.load(Ordering::SeqCst) {
+            if left.is_empty() || self.cancel.load(Ordering::SeqCst) || crate::tui::quit_requested() {
                 self.agent.requeue(left);
                 break;
             }
@@ -112,8 +152,18 @@ impl Repl {
             submit(&mut self.agent, &next, &[])?;
         }
         self.cancel.store(false, Ordering::SeqCst);
+        // the classic chat has no idle loop to show late side answers: wait for them here
+        if !crate::tui::active() && self.asides_pending > 0 {
+            crate::out!("\x1b[2m(waiting for the side answer…)\x1b[0m");
+            self.collect_asides(true);
+        }
         idle(&mut self.agent);
         self.show_turn_diff();
+        let m = &self.agent.session;
+        let line = turn_summary(started.elapsed(), m.n(Meta::Turn).saturating_sub(before.0),
+            m.n(Meta::InputTokens).saturating_sub(before.1), m.n(Meta::OutputTokens).saturating_sub(before.2),
+            &crate::session::local_stamp("%l:%M %p"), stopped);
+        crate::out!("\n{}", self.agent.ui.dim(&line));
         Ok(reply)
     }
 
@@ -152,19 +202,29 @@ impl Repl {
         let workdir = self.agent.cfg.workdir();
         let inbox = self.agent.inbox();
         let cancel = self.cancel.clone();
+        let aside = self.agent.aside();
+        let theme = self.agent.ui.theme;
+        let mut answered = vec![];
         let later = &mut self.later;
         let agent = &mut self.agent;
+        let (asides, answers, pending) = (&self.asides.0, &self.asides.1, &mut self.asides_pending);
         view.working(true);
         let result = std::thread::scope(|scope| {
             let worker = scope.spawn(move || agent.run_turn());
-            let mut w = Watch { approvals: &approvals, workdir: &workdir, cancel: &cancel, inbox: &inbox, later };
+            let mut w = Watch { approvals: &approvals, workdir: &workdir, cancel: &cancel, inbox: &inbox, later,
+                                aside, asides, answers, pending, answered: &mut answered, theme };
             while !worker.is_finished() {
+                w.show_answers();
                 view.poll(&mut w);
             }
+            w.show_answers();
             worker.join().unwrap_or(Err(Interrupted))
         });
         view.working(false);
         self.agent.set_approver(None);
+        for a in &answered {
+            self.agent.record_aside(a);
+        }
         result
     }
 }
@@ -198,11 +258,18 @@ impl TurnView for Classic {
                     crate::out!("\x1b[2m⏹ stopping…\x1b[0m");
                 }
             }
+            Some(Key::Quit) => {
+                crate::tui::request_quit();
+                if w.stop() {
+                    crate::out!("\x1b[2m⏹ quitting…\x1b[0m");
+                }
+            }
             Some(Key::Enter) if !self.typed.trim().is_empty() => {
                 let msg = std::mem::take(&mut self.typed).trim().to_string();
                 match w.queue(msg.clone()) {
                     Queued::Later => crate::out!("\x1b[2m↳ {msg} runs when this turn ends (Esc stops it now)\x1b[0m"),
                     Queued::Inbox => crate::out!("\x1b[2m↳ queued for the next step: {msg}\x1b[0m"),
+                    Queued::Aside => crate::out!("\x1b[2m↳ asking on the side; the answer shows here when it is ready\x1b[0m"),
                 }
             }
             Some(Key::Char(c)) => {
@@ -266,12 +333,23 @@ impl TurnView for Tui<'_> {
             return;
         };
         match self.ed.handle(ev, true) {
-            Input::Open(dir) => view_session(Path::new(&dir), Some(w.approvals)),
+            Input::Open(dir) => {
+                view_session(Path::new(&dir), Some(w.approvals));
+                if crate::tui::quit_requested() && w.stop() {
+                    crate::tui::hint("quitting…");
+                }
+            }
+            Input::Quit => {
+                if w.stop() {
+                    crate::tui::hint("quitting…");
+                }
+            }
             Input::Submit(msg) => {
                 let line = short_line(&msg);
                 match w.queue(msg.clone()) {
                     Queued::Later => crate::tui::hint(&format!("{line} runs when this turn ends")),
                     Queued::Inbox => crate::tui::queued(&msg),
+                    Queued::Aside => crate::tui::hint("asking on the side…"),
                 }
             }
             Input::Interrupt => {
@@ -306,4 +384,43 @@ fn ask_tui(cmd: &str, why: &str, workdir: &Path) -> Approval {
     };
     crate::out!("  \x1b[2m{said} `{prefix}`\x1b[0m");
     answer
+}
+
+/// A side answer, set apart from the turn's own output.
+pub(super) fn print_aside(q: &str, r: &Result<AsideAnswer, String>, theme: crate::ui::Theme) {
+    let head: String = q.lines().next().unwrap_or("").chars().take(80).collect();
+    crate::out!("\x1b[38;2;200;160;255m◇ btw\x1b[0m \x1b[1m{head}\x1b[0m");
+    match r {
+        Ok(a) => {
+            let mut md = crate::render::Markdown::new();
+            let mut body = md.feed(&format!("{}\n", a.text.trim()), theme);
+            body += &md.flush(theme);
+            for l in body.trim_end().lines() {
+                crate::out!("  {l}");
+            }
+        }
+        Err(e) => crate::out!("  \x1b[33m{e}\x1b[0m"),
+    }
+    crate::out!("\x1b[2m  (side answer: not added to the conversation)\x1b[0m");
+}
+
+/// The dim line after a reply: how long it worked, how many model calls, the tokens it used, when it ended.
+fn turn_summary(took: Duration, steps: u64, input: u64, output: u64, clock: &str, stopped: bool) -> String {
+    let what = if stopped { "Stopped after" } else { "Worked for" };
+    let steps = match steps { 1 => "1 step".to_string(), n => format!("{n} steps") };
+    format!("✻ {what} {} · {steps} · ↑{} ↓{} · done {}", crate::tui::secs(took), crate::tui::human(input),
+            crate::tui::human(output), clock.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_summary_line() {
+        assert_eq!(turn_summary(Duration::from_secs(38), 5, 42_100, 1_800, " 1:24 PM", false),
+                   "✻ Worked for 38s · 5 steps · ↑42K ↓1.8K · done 1:24 PM");
+        assert_eq!(turn_summary(Duration::from_secs(125), 1, 900, 12, "11:02 AM", true),
+                   "✻ Stopped after 2m05s · 1 step · ↑900 ↓12 · done 11:02 AM");
+    }
 }

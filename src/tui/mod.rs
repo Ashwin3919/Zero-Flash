@@ -24,7 +24,7 @@ mod style;
 
 pub use editor::{Completer, Editor, Input};
 pub use render::{banner, echo_user};
-pub use style::{screen_cols, strip_ansi, width};
+pub use style::{human, screen_cols, secs, strip_ansi, width};
 use render::render;
 use style::cols;
 
@@ -50,6 +50,8 @@ pub struct SubRow {
     pub started: f64,
     pub turn: u64,
     pub last: String,
+    /// How it ended, once it has (the row stays until the person's next message).
+    pub finished: Option<String>,
 }
 
 #[derive(Default)]
@@ -209,6 +211,21 @@ pub fn hold(on: bool, viewing: Option<String>) {
     redraw();
 }
 
+static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ctrl+X: leave flash (a running turn is stopped first).
+pub fn request_quit() {
+    QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+pub fn quit_requested() -> bool {
+    QUIT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Change the label of the session being viewed (its live state).
+pub fn set_viewing(label: &str) {
+    with(|p| if p.viewing.is_some() { p.viewing = Some(label.to_string()) });
+}
+
 /// Print above the live area even while holding (the open subagent's lines).
 pub fn print_view(text: &str) {
     let mut g = screen();
@@ -303,12 +320,24 @@ pub fn tick() {
     });
 }
 
+/// Rows of helpers that have finished are dropped: called when the person sends a new message.
+pub fn clear_finished(dir: &std::path::Path) {
+    for e in std::fs::read_dir(dir).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default() {
+        let v: serde_json::Value = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if v["finished"].is_string() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    with(|p| p.subs.retain(|s| s.finished.is_none()));
+}
+
 fn read_running(dir: &PathBuf) -> Vec<SubRow> {
     let mut rows = vec![];
     for e in std::fs::read_dir(dir).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default() {
         let Ok(v) = std::fs::read(e.path()).map(|b| serde_json::from_slice::<serde_json::Value>(&b).unwrap_or_default()) else { continue };
         let pid = v["pid"].as_i64().unwrap_or(0) as i32;
-        if pid > 0 && unsafe { libc::kill(pid, 0) } != 0 {
+        let finished = v["finished"].as_str().map(String::from);
+        if finished.is_none() && pid > 0 && unsafe { libc::kill(pid, 0) } != 0 {
             let _ = std::fs::remove_file(e.path()); // it died without cleaning up
             continue;
         }
@@ -318,6 +347,7 @@ fn read_running(dir: &PathBuf) -> Vec<SubRow> {
             started: v["started"].as_f64().unwrap_or(0.0),
             turn: v["turn"].as_u64().unwrap_or(0),
             last: v["last"].as_str().unwrap_or("").to_string(),
+            finished,
         });
     }
     rows.sort_by(|a, b| a.started.partial_cmp(&b.started).unwrap_or(std::cmp::Ordering::Equal));
@@ -327,6 +357,101 @@ fn read_running(dir: &PathBuf) -> Vec<SubRow> {
 /// The next event within `timeout`.
 pub fn next_event(timeout: Duration) -> Option<Event> {
     if event::poll(timeout).unwrap_or(false) { event::read().ok() } else { None }
+}
+
+/// Ask for one line of text in the live area. `secret`: shown as dots. Enter accepts (an empty answer gives the
+/// default), Esc cancels.
+pub fn prompt(title: &str, help: &str, default: &str, secret: bool) -> Option<String> {
+    let mut text = String::new();
+    let answer = loop {
+        let shown = if secret { "•".repeat(text.chars().count()) } else { text.clone() };
+        let hint = if default.is_empty() || !text.is_empty() { String::new() } else { format!("\x1b[2m{default}\x1b[0m") };
+        let mut lines = vec![format!("\x1b[1m{title}\x1b[0m")];
+        if !help.is_empty() {
+            lines.push(format!("\x1b[2m{help}\x1b[0m"));
+        }
+        lines.push(format!("› {shown}\x1b[7m \x1b[0m{hint}"));
+        lines.push(format!("\x1b[2m⏎ {} · esc back\x1b[0m", if default.is_empty() { "ok" } else { "ok (empty keeps the grey value)" }));
+        set_ask(Some(lines));
+        match next_event(Duration::from_millis(100)) {
+            Some(Event::Key(KeyEvent { code, modifiers, kind, .. })) if kind != KeyEventKind::Release => match code {
+                KeyCode::Esc => break None,
+                KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => break None,
+                KeyCode::Enter => break Some(if text.trim().is_empty() { default.to_string() } else { text.trim().to_string() }),
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+                KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+                _ => {}
+            },
+            Some(Event::Paste(p)) => text.push_str(p.trim()),
+            None => tick(),
+            _ => {}
+        }
+    };
+    set_ask(None);
+    answer
+}
+
+/// Items whose text contains every word of `query` (any case), in their order.
+pub fn filter_items<'a>(items: &'a [String], query: &str) -> Vec<(usize, &'a str)> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    items.iter().enumerate().filter(|(_, it)| {
+        let l = it.to_lowercase();
+        words.iter().all(|w| l.contains(w.as_str()))
+    }).map(|(i, it)| (i, it.as_str())).collect()
+}
+
+/// Choose one of `items` in the live area: ↑/↓ (PgUp/PgDn) move, typing filters, Enter picks, Esc cancels.
+/// `start`: the item selected at first. Returns the index into `items`.
+pub fn pick(title: &str, items: &[String], start: Option<usize>, mark: Option<usize>) -> Option<usize> {
+    const ROWS: usize = 10;
+    let mut query = String::new();
+    let mut sel = 0usize; // index into the filtered list
+    if let Some(s) = start {
+        sel = s.min(items.len().saturating_sub(1));
+    }
+    let answer = loop {
+        let shown = filter_items(items, &query);
+        sel = sel.min(shown.len().saturating_sub(1));
+        let top = sel.saturating_sub(ROWS / 2).min(shown.len().saturating_sub(ROWS));
+        let mut lines = vec![format!("\x1b[1m{title}\x1b[0m  \x1b[2m{} of {}\x1b[0m", shown.len(), items.len()),
+                             format!("filter: {query}\x1b[7m \x1b[0m")];
+        for (row, (i, it)) in shown.iter().enumerate().skip(top).take(ROWS) {
+            let now = if Some(*i) == mark { "  \x1b[2m← now\x1b[0m" } else { "" };
+            lines.push(if row == sel { format!("\x1b[1m› {it}\x1b[0m{now}") } else { format!("  {it}{now}") });
+        }
+        if shown.is_empty() {
+            lines.push("\x1b[2m  no match\x1b[0m".into());
+        }
+        lines.push("\x1b[2m↑↓ move · type to filter · ⏎ choose · esc cancel\x1b[0m".into());
+        set_ask(Some(lines));
+        match next_event(Duration::from_millis(100)) {
+            Some(Event::Key(KeyEvent { code, modifiers, kind, .. })) if kind != KeyEventKind::Release => match code {
+                KeyCode::Esc => break None,
+                KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => break None,
+                KeyCode::Enter => break shown.get(sel).map(|(i, _)| *i),
+                KeyCode::Up => sel = sel.saturating_sub(1),
+                KeyCode::Down => sel = (sel + 1).min(shown.len().saturating_sub(1)),
+                KeyCode::PageUp => sel = sel.saturating_sub(ROWS),
+                KeyCode::PageDown => sel = (sel + ROWS).min(shown.len().saturating_sub(1)),
+                KeyCode::Backspace => {
+                    query.pop();
+                    sel = 0;
+                }
+                KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    sel = 0;
+                }
+                _ => {}
+            },
+            None => tick(),
+            _ => {}
+        }
+    };
+    set_ask(None);
+    answer
 }
 
 /// A one-key choice in the live area: returns the key pressed among `keys` (Esc and Ctrl+C give 'n').
@@ -347,4 +472,19 @@ pub fn choose(lines: Vec<String>, keys: &[char]) -> char {
     };
     set_ask(None);
     answer
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::filter_items;
+
+    #[test]
+    fn filter_matches_every_word_in_any_case() {
+        let items: Vec<String> = ["anthropic/claude-opus-5-5", "gemini/gemini-3.5-flash", "nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017"]
+            .iter().map(|s| s.to_string()).collect();
+        assert_eq!(filter_items(&items, "").len(), 3);
+        assert_eq!(filter_items(&items, "FLASH").iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(filter_items(&items, "deep flash").iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![2]);
+        assert!(filter_items(&items, "gpt").is_empty());
+    }
 }

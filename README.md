@@ -21,28 +21,19 @@ flash doctor              # offline self-check
 
 ## Set up a model
 
-Put your defaults in `~/.flash/config.json`. The API key always comes from an environment variable.
+Run `flash`. The first time, it walks you through setup in about a minute:
 
-**Anthropic**
+1. the service: Anthropic, OpenRouter, OpenAI, Ollama, or any OpenAI-compatible endpoint
+2. your API key (saved in `~/.flash/keys.json`, readable only by you; an environment variable of the same name wins)
+3. your main model, picked from the models the service offers
+4. a backup model, used automatically when the main one is down or overloaded
+5. a cheap model for chores: compaction, `/commit` messages and subagents
 
-```json
-{ "provider": "anthropic", "model": "claude-opus-5-5" }
-```
+Change it any time with `/config` in a chat, or `flash setup`. Everything is saved in `~/.flash/config.json`, which
+you can also edit by hand (all settings: [docs/REFERENCE.md](docs/REFERENCE.md#configuration)).
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
 flash check               # one live request to confirm it works
-```
-
-**Any OpenAI-compatible service** (OpenRouter, DeepSeek, vLLM, Ollama, a gateway)
-
-```json
-{
-  "provider": "openai-chat",
-  "api_base": "https://openrouter.ai/api/v1",
-  "api_key_env": "OPENROUTER_API_KEY",
-  "model": "deepseek/deepseek-v4-pro"
-}
 ```
 
 ## Use

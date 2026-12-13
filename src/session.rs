@@ -34,7 +34,8 @@ pub fn write_json(path: &Path, data: &Value) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
-fn local_stamp(fmt: &str) -> String {
+/// The local time, formatted with strftime.
+pub fn local_stamp(fmt: &str) -> String {
     let t = unsafe { libc::time(std::ptr::null_mut()) };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&t, &mut tm) };

@@ -295,7 +295,7 @@ pub fn user_config(overrides: &serde_json::Map<String, Value>) -> Config {
 pub fn list_models(cfg: &Config) -> Result<Vec<String>> {
     let p = provider::get(&cfg.str("provider").unwrap_or_else(|| "anthropic".into()))?;
     let base = provider::api_base(cfg, p.as_ref());
-    let key = provider::key_env(cfg, p.as_ref()).and_then(|e| std::env::var(e).ok());
+    let key = provider::key_env(cfg, p.as_ref()).and_then(|e| provider::key_value(&e));
     let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).try_proxy_from_env(true).build();
     let (url, mut r) = if p.name() == "anthropic" {
         let url = format!("{}/v1/models?limit=1000", base.trim_end_matches('/'));
@@ -336,11 +336,10 @@ pub fn cmd_models(args: &[String], overrides: &serde_json::Map<String, Value>) -
 pub fn cmd_check(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
     let cfg = user_config(overrides);
     let mut p = provider::get(&cfg.str("provider").unwrap_or_else(|| "anthropic".into()))?;
-    let key = provider::key_env(&cfg, p.as_ref()).and_then(|e| std::env::var(e).ok()).filter(|k| !k.is_empty());
+    let key = provider::key_env(&cfg, p.as_ref()).and_then(|e| provider::key_value(&e));
     println!("provider {} · model {} · {}", p.name(), cfg.model(), provider::api_base(&cfg, p.as_ref()));
     println!("key: {}", match (&key, provider::key_env(&cfg, p.as_ref())) {
-        (Some(_), Some(e)) => format!("{e} is set"),
-        (None, Some(e)) => format!("{e} is NOT set"),
+        (_, Some(e)) => format!("{e} {}", provider::key_state(&e)),
         _ => "none (no api_key_env for this address)".into(),
     });
     let items = vec![p.user("Reply with exactly: OK")];
@@ -395,8 +394,7 @@ pub fn cmd_doctor(overrides: &serde_json::Map<String, Value>) -> Result<i32> {
             let base = provider::api_base(&cfg, p.as_ref());
             line(!base.is_empty(), format!("api_base {}", if base.is_empty() { "(not set: openai-chat needs one)" } else { &base }));
             match provider::key_env(&cfg, p.as_ref()) {
-                Some(e) => line(std::env::var(&e).map(|v| !v.is_empty()).unwrap_or(false), format!("API key variable {e} {}",
-                    if std::env::var(&e).map(|v| !v.is_empty()).unwrap_or(false) { "is set" } else { "is not set in this shell" })),
+                Some(e) => line(provider::key_value(&e).is_some(), format!("API key {e} {}", provider::key_state(&e))),
                 None => line(true, "no API key variable for this address (sent without a key)".into()),
             }
         }

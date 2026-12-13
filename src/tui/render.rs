@@ -29,8 +29,13 @@ fn activity(p: &Pane, w: usize, lines: &mut Vec<String>) {
         let selected = p.sub_sel == Some(i);
         let mark = if selected { format!("{}{BOLD}›{RESET}", accent()) } else { " ".into() };
         let open = if selected { format!("  {}⏎ open{RESET}", accent()) } else { String::new() };
-        lines.push(fit(&format!(" {mark}{}{spin}{RESET} {}subagent{RESET}  {}  {}· turn {} {el}{last}{RESET}{open}",
-            accent(), BOLD, short(&s.task, 48), dim(), s.turn), w - 1));
+        let line = match &s.finished {
+            Some(how) => format!(" {mark}\x1b[38;2;120;210;150m✓{RESET} {}subagent{RESET}  {}  {}· {how} · {} turns{RESET}{open}",
+                BOLD, short(&s.task, 48), dim(), s.turn),
+            None => format!(" {mark}{}{spin}{RESET} {}subagent{RESET}  {}  {}· turn {} {el}{last}{RESET}{open}",
+                accent(), BOLD, short(&s.task, 48), dim(), s.turn),
+        };
+        lines.push(fit(&line, w - 1));
     }
     if p.subs.len() > 6 {
         lines.push(format!("  {}… {} more subagents{RESET}", dim(), p.subs.len() - 6));
@@ -258,7 +263,7 @@ mod tests {
             working: Some(Instant::now()),
             turn: 4,
             tool: Some(("cargo test --workspace".into(), Instant::now())),
-            subs: vec![SubRow { dir: "/s/1".into(), task: "look at the lexer".into(), started: 0.0, turn: 2, last: "grep".into() }],
+            subs: vec![SubRow { dir: "/s/1".into(), task: "look at the lexer".into(), started: 0.0, turn: 2, last: "grep".into(), finished: None }],
             queued: vec!["also check the docs".into()],
             ask: Some(vec!["? allow this command?".into(), "$ rm -rf build".into()]),
             popup: vec![("/diff".into(), "file changes".into()), ("/doctor".into(), "check the setup".into())],

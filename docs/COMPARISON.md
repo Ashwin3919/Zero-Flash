@@ -44,7 +44,9 @@ containers, or in scripts.
 | Model edits its own context | ✅ | ✅ |
 | Compaction | ✅ | ✅ |
 | Providers | Anthropic, any OpenAI-compatible Chat API | Anthropic, Chat, Responses, Copilot, Vertex |
-| Sign-in (OAuth, saved keys) | ✗ (environment variables only) | ✅ |
+| Sign-in (OAuth) | ✗ | ✅ |
+| Saved API keys | ✅ | ✅ |
+| Backup model when the main one fails | ✅ | ✗ |
 | Permission prompts | ✅ | ✗ |
 | OS sandbox | ✅ (opt-in) | ✗ (container advised) |
 | Undo / rewind | ✅ | ✅ |
@@ -72,7 +74,7 @@ snapshots, hooks, MCP, skills, ACP, web interface and trace.
 
 ## Where Freehand is ahead
 
-1. **Providers and sign-in.** The OpenAI Responses API, ChatGPT, Copilot and Vertex sign-in, and saved keys.
+1. **Providers and sign-in.** The OpenAI Responses API, and ChatGPT, Copilot and Vertex sign-in.
 2. **Proof.** Freehand's paper reports results on five benchmarks. flash keeps the same core, so it should inherit
    them, but this has not been shown yet.
 3. **Maturity.** flash is days old, with one developer and no releases yet.
@@ -82,5 +84,5 @@ snapshots, hooks, MCP, skills, ACP, web interface and trace.
 
 1. A coding benchmark with tests (about 10 real tasks, 3 runs each) against Freehand.
 2. Release binaries.
-3. The OpenAI Responses provider and saved keys.
+3. The OpenAI Responses provider.
 4. Sandbox on by default once it has been used on real projects.

@@ -102,6 +102,46 @@ pub fn key_env(cfg: &Config, p: &dyn Provider) -> Option<String> {
     (!own.is_empty() && base.trim_end_matches('/') == own).then(|| p.default_key_env().to_string())
 }
 
+/// ~/.flash/keys.json: keys saved by `flash setup`, by variable name; readable only by the person.
+pub fn keys_file() -> std::path::PathBuf {
+    crate::config::flash_home().join("keys.json")
+}
+
+/// The key a variable names: the environment first, then the saved keys.
+pub fn key_value(env: &str) -> Option<String> {
+    std::env::var(env).ok().filter(|k| !k.is_empty()).or_else(|| {
+        let saved = crate::config::read_object(&keys_file()).ok()?;
+        saved.get(env).and_then(|v| v.as_str()).filter(|k| !k.is_empty()).map(String::from)
+    })
+}
+
+/// Where a key comes from, for doctor and status: "is set", "is saved", or "is NOT set".
+pub fn key_state(env: &str) -> &'static str {
+    if std::env::var(env).map(|v| !v.is_empty()).unwrap_or(false) {
+        "is set in the environment"
+    } else if key_value(env).is_some() {
+        "is saved in ~/.flash/keys.json"
+    } else {
+        "is NOT set"
+    }
+}
+
+/// Save a key under its variable name in ~/.flash/keys.json (mode 600).
+pub fn save_key(env: &str, key: &str) -> anyhow::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = keys_file();
+    let mut all = crate::config::read_object(&path).unwrap_or_default();
+    all.insert(env.to_string(), serde_json::json!(key));
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let body = serde_json::to_string_pretty(&serde_json::Value::Object(all))?;
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path)?;
+    std::io::Write::write_all(&mut f, body.as_bytes())?;
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(())
+}
+
 pub fn api_base(cfg: &Config, p: &dyn Provider) -> String {
     cfg.str("api_base").unwrap_or_else(|| p.default_api_base().to_string())
 }

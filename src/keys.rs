@@ -11,6 +11,8 @@ pub enum Key {
     Enter,
     Backspace,
     Esc,
+    /// Ctrl+X: quit.
+    Quit,
     Other,
 }
 
@@ -85,6 +87,7 @@ pub fn next(timeout: Duration) -> Option<Key> {
                 Some(_) => Key::Other,
             }
         }
+        0x18 => Key::Quit,
         b if b < 0x20 => Key::Other,
         b if b < 0x80 => Key::Char(b as char),
         b => {

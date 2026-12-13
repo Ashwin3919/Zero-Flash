@@ -167,6 +167,10 @@ impl Editor {
                 match code {
                     KeyCode::Char('c') if ctrl => result = self.ctrl_c(p, working),
                     KeyCode::Char('d') if ctrl && p.input.is_empty() && !working => result = Input::Quit,
+                    KeyCode::Char('x') if ctrl => {
+                        super::request_quit();
+                        result = Input::Quit;
+                    }
                     KeyCode::Char('j') if ctrl => {
                         p.input.insert(p.cursor, '\n');
                         p.cursor += 1;

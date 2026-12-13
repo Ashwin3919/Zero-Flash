@@ -14,6 +14,7 @@ mod turn;
 mod usage;
 
 pub use crate::retry::ModelError;
+pub use model::{Aside, AsideAnswer};
 pub use outcome::{Fail, Interrupted, Outcome, Status};
 use turn::PROGRESS_PROMPT;
 
@@ -52,6 +53,8 @@ pub struct Agent {
     inbox: Arc<std::sync::Mutex<Vec<String>>>,
     /// Plan mode: commands run in a read-only sandbox.
     plan_mode: bool,
+    /// The main model failed during this message: calls go to `backup_model` until the next one.
+    on_backup: bool,
 }
 
 impl Agent {
@@ -66,7 +69,7 @@ impl Agent {
         let user = std::env::var("USER").unwrap_or_else(|_| "the current user".into());
         let trace = Trace::new(&s.dir);
         Ok(Agent { session: s, cfg, items: vec![], provider, prompt, notes: vec![], user, cancel, ui, trace, approver: None,
-                   session_allow: vec![], inbox: Arc::new(std::sync::Mutex::new(vec![])), plan_mode: false })
+                   session_allow: vec![], inbox: Arc::new(std::sync::Mutex::new(vec![])), plan_mode: false, on_backup: false })
     }
 
     // ---- what front ends may see and set ------------------------------------------------------------------ //

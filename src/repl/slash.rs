@@ -30,11 +30,24 @@ pub struct Command {
     pub about: &'static str,
     /// Words offered after the command by completion.
     pub args: &'static [&'static str],
+    /// The choices a bare `/command` offers in a picker (the interface only); None: run it as typed.
+    pick: Option<Chooser>,
     run: Handler,
 }
 
+/// The options of a bare command: shown in a picker; the chosen value is passed to the handler as its argument.
+pub struct Choices {
+    pub title: String,
+    /// (value passed to the handler, label shown)
+    pub items: Vec<(String, String)>,
+    /// The value in effect now: selected first and marked.
+    pub current: Option<String>,
+}
+
+type Chooser = fn(&Repl) -> Option<Choices>;
+
 const fn cmd(group: &'static str, name: &'static str, about: &'static str, run: Handler) -> Command {
-    Command { name, aliases: &[], listed: &[], group, about, args: &[], run }
+    Command { name, aliases: &[], listed: &[], group, about, args: &[], pick: None, run }
 }
 
 impl Command {
@@ -51,6 +64,11 @@ impl Command {
         self.args = args;
         self
     }
+    /// A bare `/command` opens a picker of these choices.
+    const fn pick(mut self, chooser: Chooser) -> Command {
+        self.pick = Some(chooser);
+        self
+    }
 }
 
 pub const GROUPS: &[&str] = &["Conversation", "Agents", "Project", "Session", "Model", "Setup"];
@@ -61,50 +79,50 @@ pub const COMMANDS: &[Command] = &[
     cmd("Conversation", "/undo", "put the files back as they were before your last message", undo),
     cmd("Conversation", "/copy", "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)", copy).args(&["code", "2", "3"]),
     cmd("Conversation", "/fork", "copy this conversation into a new session and go on there (also /branch)", fork).aka(&["/branch"]).listed(&["/branch"]),
-    cmd("Conversation", "/btw", "a side question: answered from the conversation, not added to it", btw),
-    cmd("Conversation", "/rewind", "go back to before one of your messages: the conversation, the files, or both (also /checkpoint)", rewind).aka(&["/checkpoint"]),
+    cmd("Conversation", "/btw", "a side question: answered right away, even while a turn runs; not added to the conversation", btw),
+    cmd("Conversation", "/rewind", "go back to before one of your messages: the conversation, the files, or both (also /checkpoint)", rewind).aka(&["/checkpoint"]).pick(pick_rewind),
     cmd("Conversation", "/compact", "summarize older messages now (/compact FOCUS steers the summary)", compact),
     cmd("Conversation", "/context", "what fills the context, by kind (/context edit: open the transcript in $EDITOR)", context).args(&["edit"]),
     cmd("Conversation", "/recap", "a one-line summary of this session", recap),
     cmd("Conversation", "/focus", "hide tool details: your messages and the answers only (again: show them)", focus),
-    cmd("Conversation", "/thinking", "show the model's reasoning as it streams, or leave it out", thinking).args(&["on", "off"]),
+    cmd("Conversation", "/thinking", "show the model's reasoning as it streams, or leave it out", thinking).args(&["on", "off"]).pick(pick_thinking),
     cmd("Conversation", "/export", "save this session as a web page (or Markdown: /export notes.md)", export),
     cmd("Conversation", "/plan", "plan first: the model looks around read-only and proposes steps; you approve before it acts", plan),
     cmd("Conversation", "/goal", "a standing goal: it keeps working until the goal is met (/goal clear)", goal).args(&["clear"]),
     // Agents
     cmd("Agents", "/subtask", "a helper agent works on TASK in the background; its answer comes back here (--write to let it edit)", subtask).args(&["--write"]),
     cmd("Agents", "/tasks", "helper agents of this session: running and finished (also /bashes)", tasks).aka(&["/bashes"]),
-    cmd("Agents", "/enter", "open a helper agent's session: watch it live and message it; esc comes back (also /agents)", enter).aka(&["/agents", "/open"]),
+    cmd("Agents", "/enter", "open a helper agent's session: watch it live and message it; esc comes back (also /agents)", enter).aka(&["/agents", "/open"]).pick(pick_enter),
     // Project
     cmd("Project", "/init", "write or improve AGENTS.md: how to build, test and work in this repository", init),
     cmd("Project", "/commit", "commit the changes with a message the model writes (/commit HINT to steer it)", commit),
     cmd("Project", "/pr", "push the branch and open a pull request with gh (asks before pushing)", pr),
     cmd("Project", "/review", "review the current changes for bugs (read-only; /review PATH|BRANCH)", review),
     cmd("Project", "/security-review", "review the current changes for security problems (read-only)", security_review),
-    cmd("Project", "/memory", "edit AGENTS.md: this project's (default) or yours (/memory user)", memory).args(&["project", "user"]),
+    cmd("Project", "/memory", "edit AGENTS.md: this project's (default) or yours (/memory user)", memory).args(&["project", "user"]).pick(pick_memory),
     cmd("Project", "/add-dir", "another folder the model may work in (and write to, with a sandbox)", add_dir),
     cmd("Project", "/cd", "move this session to another folder, keeping the conversation", cd),
     // Session
     cmd("Session", "/new", "start a new session in this directory (also /clear)", new).aka(&["/clear", "/reset"]).listed(&["/clear"]),
-    cmd("Session", "/resume", "switch to an earlier session (/resume ID; no ID lists this folder's)", resume).aka(&["/continue"]),
+    cmd("Session", "/resume", "switch to an earlier session (/resume ID; no ID lists this folder's)", resume).aka(&["/continue"]).pick(pick_resume),
     cmd("Session", "/rename", "give this session a title", rename),
     cmd("Session", "/status", "model, key, context and cost of this session", status),
     cmd("Session", "/session", "where this session is saved", session),
-    cmd("Session", "/config", "this session's settings (/config KEY=VALUE changes one; also /settings)", config).aka(&["/settings"]),
-    cmd("Session", "/quit", "leave (Ctrl+D also works; also /exit)", quit).aka(&["/exit", "/q"]).listed(&["/exit"]),
+    cmd("Session", "/config", "set up your defaults: service, key, main/backup/cheap models (/config show · /config KEY=VALUE for this session)", config).aka(&["/settings"]),
+    cmd("Session", "/quit", "leave (Ctrl+X or Ctrl+D also work; also /exit)", quit).aka(&["/exit", "/q"]).listed(&["/exit"]),
     // Model
-    cmd("Model", "/model", "switch the model (/model NAME; no name lists what the service offers)", model),
-    cmd("Model", "/effort", "reasoning effort: low | medium | high | xhigh | max | none", effort).args(EFFORTS),
+    cmd("Model", "/model", "switch the model: pick from what the service offers (↑↓, type to filter), or /model NAME", model).pick(pick_model),
+    cmd("Model", "/effort", "reasoning effort: low | medium | high | xhigh | max | none", effort).args(EFFORTS).pick(pick_effort),
     cmd("Model", "/usage", "this session's tokens and cost", status).aka(&["/cost", "/stats"]),
-    cmd("Model", "/chores", "the cheaper model for compaction, /commit and subagents (/chores MODEL, /chores off)", chores),
+    cmd("Model", "/chores", "the cheaper model for compaction, /commit and subagents (/chores MODEL, /chores off)", chores).pick(pick_chores),
     // Setup
-    cmd("Setup", "/permissions", "which commands ask first: auto | ask | yolo; and what is always allowed here", permissions).args(PERMISSION_MODES),
-    cmd("Setup", "/sandbox", "run bash in a sandbox: off | workspace-write | read-only [network on|off]", sandbox).args(&["off", "workspace-write", "read-only"]),
+    cmd("Setup", "/permissions", "which commands ask first: auto | ask | yolo; and what is always allowed here", permissions).args(PERMISSION_MODES).pick(pick_permissions),
+    cmd("Setup", "/sandbox", "run bash in a sandbox: off | workspace-write | read-only [network on|off]", sandbox).args(&["off", "workspace-write", "read-only"]).pick(pick_sandbox),
     cmd("Setup", "/mcp", "your MCP servers and their tools", mcp),
     cmd("Setup", "/hooks", "your hooks", hooks),
     cmd("Setup", "/doctor", "check the setup: config, key, tools, folders", doctor),
     cmd("Setup", "/skills", "the skills a new session here is told about", skills),
-    cmd("Setup", "/theme", "dark, light or mono colours", theme).args(&["dark", "light", "mono"]),
+    cmd("Setup", "/theme", "dark, light or mono colours", theme).args(&["dark", "light", "mono"]).pick(pick_theme),
     cmd("Setup", "/vim", "vim keys in the input, or back to the usual ones", vim),
     cmd("Setup", "/help", "commands and keys", help).aka(&["/?", "/keybindings", "/keys"]),
 ];
@@ -137,6 +155,15 @@ impl Repl {
     pub(super) fn command(&mut self, line: &str) -> Result<Flow> {
         let (name, arg) = line.split_once(char::is_whitespace).map(|(c, a)| (c, a.trim())).unwrap_or((line, ""));
         let c = find(name).ok_or_else(|| anyhow!("unknown command {name}; /help lists them"))?;
+        if arg.is_empty() && crate::tui::active() {
+            if let Some(choices) = c.pick.and_then(|f| f(self)) {
+                let labels: Vec<String> = choices.items.iter().map(|(_, l)| l.clone()).collect();
+                let at = choices.current.as_ref().and_then(|v| choices.items.iter().position(|(x, _)| x == v));
+                let Some(i) = crate::tui::pick(&choices.title, &labels, at, at) else { return Ok(Continue) };
+                let value = choices.items[i].0.clone();
+                return (c.run)(self, &value);
+            }
+        }
         (c.run)(self, arg)
     }
 
@@ -621,10 +648,7 @@ fn status(r: &mut Repl, _: &str) -> Result<Flow> {
     let a = &r.agent;
     let key = crate::provider::key_env(&a.cfg, crate::provider::get(a.provider_name())?.as_ref());
     let key_state = match key {
-        Some(k) => {
-            let set = std::env::var(&k).map(|v| !v.is_empty()).unwrap_or(false);
-            format!("{k} {}", if set { "set" } else { "NOT set" })
-        }
+        Some(k) => format!("{k} {}", crate::provider::key_state(&k)),
         None => "none".into(),
     };
     let m = &a.session;
@@ -664,6 +688,10 @@ fn session(r: &mut Repl, _: &str) -> Result<Flow> {
 }
 
 fn config(r: &mut Repl, arg: &str) -> Result<Flow> {
+    if arg.is_empty() && crate::tui::active() {
+        return setup_here(r);
+    }
+    let arg = if arg == "show" { "" } else { arg };
     if let Some((k, v)) = arg.split_once('=') {
         let (k, v) = (k.trim(), v.trim());
         let val: Value = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
@@ -677,7 +705,27 @@ fn config(r: &mut Repl, arg: &str) -> Result<Flow> {
     for (k, v) in r.agent.cfg.entries().into_iter().filter(|(k, _)| arg.is_empty() || k.contains(arg)) {
         crate::out!("  {}{}", r.agent.ui.accent(&format!("{k:<24}")), v);
     }
-    r.say("/config KEY=VALUE changes one for this session");
+    r.say("/config KEY=VALUE changes one for this session · /config alone sets up your defaults");
+    Ok(Continue)
+}
+
+/// /config: the setup steps; the new defaults also apply to this session where they can (same service).
+fn setup_here(r: &mut Repl) -> Result<Flow> {
+    let Some(c) = crate::setup::run(false)? else {
+        r.say("setup cancelled; nothing changed");
+        return Ok(Continue);
+    };
+    let same = r.agent.provider_name() == c.provider && r.agent.cfg.str("api_base") == c.api_base;
+    if same {
+        if c.model != r.agent.cfg.model() {
+            r.agent.switch_model(&c.model, None)?;
+        }
+        r.set_and_save("backup_model", c.backup.clone().map(Value::from).unwrap_or(Value::Null))?;
+        r.set_and_save("chore_model", c.cheap.clone().map(Value::from).unwrap_or(Value::Null))?;
+        r.say("saved as your defaults, and in use in this session now");
+    } else {
+        r.say("saved as your defaults · the new service is used from the next session: /new starts one");
+    }
     Ok(Continue)
 }
 
@@ -715,13 +763,38 @@ fn model(r: &mut Repl, arg: &str) -> Result<Flow> {
         Some((n, p)) if p.starts_with("--provider=") => (Some(p.trim_start_matches("--provider=")), n),
         _ => (None, arg),
     };
-    let name = match (provider, commands::list_models(&r.agent.cfg)) {
-        (None, Ok(ids)) => match_model(&ids, name)?,
-        _ => name.to_string(),
+    let name = if name == r.agent.cfg.model() {
+        name.to_string() // already in use (or just picked): no need to ask the service
+    } else {
+        match (provider, commands::list_models(&r.agent.cfg)) {
+            (None, Ok(ids)) if ids.iter().any(|i| i == name) => name.to_string(),
+            (None, Ok(ids)) => match_model(&ids, name)?,
+            _ => name.to_string(),
+        }
     };
     r.agent.switch_model(&name, provider)?;
     r.say(&format!("model: {name}"));
     Ok(Continue)
+}
+
+/// The models to choose from: what the service lists, plus the current one; when the service cannot list them,
+/// the models flash knows for this provider (with a note saying so).
+fn model_choices(cfg: &crate::config::Config) -> (Vec<String>, Option<String>) {
+    let now = cfg.model();
+    let (mut ids, note) = match commands::list_models(cfg) {
+        Ok(ids) if !ids.is_empty() => (ids, None),
+        other => {
+            let why = match other { Err(e) => format!("{e:#}"), _ => "it listed none".into() };
+            let anthropic = cfg.str("provider").as_deref().unwrap_or("anthropic") == "anthropic";
+            let known: Vec<String> = crate::meter::PRICING.iter().map(|(k, _)| k.to_string())
+                .filter(|k| k.starts_with("claude-") == anthropic).collect();
+            (known, Some(format!("the service did not list its models ({why}); showing the models flash knows")))
+        }
+    };
+    if !ids.contains(&now) {
+        ids.insert(0, now);
+    }
+    (ids, note)
 }
 
 fn effort(r: &mut Repl, arg: &str) -> Result<Flow> {
@@ -889,11 +962,94 @@ fn help(r: &mut Repl, _: &str) -> Result<Flow> {
     }
     r.say(
         "While it works: Esc stops the turn; type and press Enter to queue a message for its next step.\n\
-Keys: Tab completes commands, @paths and files; Ctrl+D quits; end a line with \\ to continue it.\n\
+Keys: Tab completes commands, @paths and files; Ctrl+X quits (Ctrl+D on an empty line too); end a line with \\ to continue it.\n\
 @path adds a file's text (or a folder's listing) to the message; image files named in a message are attached.\n\
 !command runs a shell command yourself and adds its output to the model's context.",
     );
     Ok(Continue)
+}
+
+// ---- pickers: what a bare command offers ----------------------------------------------------------------------- //
+
+fn choices(title: &str, items: &[(&str, &str)], current: Option<String>) -> Option<Choices> {
+    let w = items.iter().map(|(v, _)| v.chars().count()).max().unwrap_or(0);
+    Some(Choices {
+        title: title.into(),
+        items: items.iter().map(|(v, about)| (v.to_string(), if about.is_empty() { v.to_string() } else { format!("{v:<w$}   \x1b[2m{about}\x1b[0m") })).collect(),
+        current,
+    })
+}
+
+fn pick_model(r: &Repl) -> Option<Choices> {
+    let (ids, note) = model_choices(&r.agent.cfg);
+    if let Some(n) = note {
+        r.say(&n);
+    }
+    Some(Choices { title: "switch model".into(), items: ids.iter().map(|i| (i.clone(), i.clone())).collect(), current: Some(r.agent.cfg.model()) })
+}
+
+fn pick_chores(r: &Repl) -> Option<Choices> {
+    let (ids, _) = model_choices(&r.agent.cfg);
+    let mut items = vec![("off".to_string(), "off   \x1b[2mno chore model: the main model does everything\x1b[0m".to_string())];
+    items.extend(ids.iter().map(|i| (i.clone(), i.clone())));
+    Some(Choices { title: "chore model (compaction, /commit, subagents)".into(), items,
+                   current: Some(r.agent.cfg.str("chore_model").unwrap_or_else(|| "off".into())) })
+}
+
+fn pick_effort(r: &Repl) -> Option<Choices> {
+    choices("reasoning effort", &[("low", "fastest, least thinking"), ("medium", ""), ("high", "the default"),
+        ("xhigh", ""), ("max", "most thinking, slowest"), ("none", "no reasoning")], r.agent.cfg.str("reasoning_effort"))
+}
+
+fn pick_permissions(r: &Repl) -> Option<Choices> {
+    choices("permissions", &[("auto", "ask before risky commands (rm, git push, sudo …)"),
+        ("ask", "ask before any command that is not read-only"), ("yolo", "never ask")],
+        Some(crate::permissions::mode(&r.agent.cfg)))
+}
+
+fn pick_sandbox(r: &Repl) -> Option<Choices> {
+    let mode = r.agent.cfg.str("sandbox").unwrap_or_else(|| "off".into());
+    let net = r.agent.cfg.bool("sandbox_network", true);
+    let current = if mode != "off" && !net { format!("{mode} no-network") } else if mode != "off" { format!("{mode} on") } else { mode };
+    choices("sandbox for bash", &[("off", "no sandbox"),
+        ("workspace-write on", "writes only in this folder, the session and temp"),
+        ("workspace-write no-network", "the same, without network"),
+        ("read-only on", "no writes outside the session and temp"),
+        ("read-only no-network", "the same, without network")], Some(current))
+}
+
+fn pick_theme(r: &Repl) -> Option<Choices> {
+    choices("colours", &[("dark", ""), ("light", ""), ("mono", "no colours")], Some(r.agent.ui.theme.name().into()))
+}
+
+fn pick_thinking(r: &Repl) -> Option<Choices> {
+    choices("show the model's reasoning", &[("on", "stream it as it thinks"), ("off", "leave it out")],
+        Some(if r.agent.ui.show_thinking { "on" } else { "off" }.into()))
+}
+
+fn pick_memory(_: &Repl) -> Option<Choices> {
+    choices("edit instructions", &[("project", "this project's AGENTS.md"), ("user", "yours, for every session (~/.flash/AGENTS.md)")],
+        Some("project".into()))
+}
+
+fn pick_resume(r: &Repl) -> Option<Choices> {
+    let here = r.agent.cfg.workdir().display().to_string();
+    let items: Vec<(String, String)> = commands::all_sessions().into_iter()
+        .filter(|d| commands::workdir_of(d) == here && *d != r.agent.session.dir && !commands::is_sub(d))
+        .take(50).map(|d| (file_name(&d), commands::session_line(&d))).collect();
+    (!items.is_empty()).then(|| Choices { title: "resume a session in this folder".into(), items, current: None })
+}
+
+fn pick_enter(r: &Repl) -> Option<Choices> {
+    let items: Vec<(String, String)> = r.helper_sessions().into_iter().enumerate()
+        .map(|(k, (_, label))| ((k + 1).to_string(), label)).collect();
+    (!items.is_empty()).then(|| Choices { title: "open a helper agent".into(), items, current: None })
+}
+
+fn pick_rewind(r: &Repl) -> Option<Choices> {
+    let items: Vec<(String, String)> = r.agent.user_turns().iter().rev().enumerate()
+        .map(|(k, (_, t))| ((k + 1).to_string(), t.lines().next().unwrap_or("").chars().take(100).collect())).collect();
+    (!items.is_empty()).then(|| Choices { title: "rewind to before which message?".into(), items, current: None })
 }
 
 #[cfg(test)]

@@ -330,12 +330,16 @@ Port of Freehand's `compaction.py` (itself adapted from pi-mono, MIT).
   meta and cost, so the status line, `/usage` and `max_cost_usd` include them.
 - Its session is marked `subagent: true` and hidden from `flash sessions`, `-c` and `/resume`.
 - While it runs it refreshes `<parent>/.state/running/<id>.json` every second (task, turn, current step, pid, its
-  session folder); the parent's interface draws a row from it and drops rows whose process is gone.
+  session folder); the parent's interface draws a row from it and drops rows whose process is gone. On finish the
+  file is kept, marked `finished`, so the row stays (with a ✓) until the person's next message.
 - **Entering a subagent.** In the interface, ↓ selects a row and Enter opens it (or `/enter N`, also for finished
   ones). The view replays the child's `log/journal.jsonl` (its question, replies, each command with the first lines
   of its output) and follows it live. The parent's output is held (`tui::hold`) and printed on return; the parent's
   approval requests are still answered inside the view. A message typed there is appended to the child's
   `.state/inbox.jsonl`; the child's loop reads new lines before each model call and delivers them as user messages.
+  If the child is not running (it finished, or finished before reading the message), the view starts
+  `flash sub --follow-up DIR`, which resumes the child's session (its own `config.json` keeps it read-only), delivers
+  the inbox, and reports only that run's usage to the parent.
 
 `chore_model` is used for compaction summaries, for `/commit` (for that turn only), and as the subagent default.
 Each call is priced with the config it was made with.
@@ -400,7 +404,9 @@ menu and dispatch all read it, so adding a command is one row and one function. 
 changed files are listed with a short diff. Replies stream through `render::Markdown`, which emits whole lines.
 
 **Chat features on top of the loop.** `/btw` and `/recap` are one extra request over a copy of the transcript with
-a note, nothing saved (`Agent::side_question`). `/rewind` truncates the transcript before a chosen user message and,
+a note, nothing saved (`Agent::side_question`). `/btw` typed while a turn runs is answered at once on its own thread
+(`Aside`: a copy of the settings and the transcript as last saved, its own provider); the answer prints above the
+live area and its cost is added when the turn ends. `/rewind` truncates the transcript before a chosen user message and,
 optionally, restores the files from that message's snapshot; the message returns to the input box. `/compact FOCUS`
 forces a compaction with the focus appended to the summary prompt. `/goal` repeats turns until the reply ends with
 `GOAL MET` (at most 7). `/subtask` starts `flash sub` as a background process and adds its answer to the context when
@@ -474,7 +480,7 @@ parallel, and a 10-question benchmark against Freehand on the same model.
 |---|---|---|
 | Language, footprint | Python, ~58 MB, 72 ms start | Rust, ~10 MB, 5 ms start |
 | Providers | Responses, Anthropic (SDK), Chat, Copilot | Anthropic, Chat (raw HTTP) |
-| Sign-in | ChatGPT, Copilot, Google, saved keys | environment variables |
+| Sign-in | ChatGPT, Copilot, Google, saved keys | saved keys (`keys.json`) or environment variables; guided setup |
 | Safety | none (container advised) | permission modes, sandbox |
 | Subagents | none | `flash sub`, cost roll-up |
 | Chores | main model | `chore_model` |

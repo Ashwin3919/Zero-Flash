@@ -28,6 +28,7 @@ pub mod repl;
 pub mod retry;
 pub mod sandbox;
 pub mod session;
+pub mod setup;
 pub mod snapshots;
 pub mod subagent;
 pub mod tool;

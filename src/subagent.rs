@@ -21,7 +21,7 @@ numbers, and nothing about your process. Work in the current directory.";
 /// The parent's settings a helper inherits, so it uses the same service and limits.
 const INHERITED: &[&str] = &[
     "provider", "api_base", "api_key_env", "model", "reasoning_effort", "chore_model", "subagent_model",
-    "subagent_max_depth", "deny_commands", "allow_commands", "context_window", "pricing_per_token",
+    "subagent_max_depth", "deny_commands", "allow_commands", "context_window", "pricing_per_token", "backup_model",
 ];
 
 /// How deep in a chain of helpers this process is (0: started by a person).
@@ -30,6 +30,9 @@ pub fn depth() -> u64 {
 }
 
 pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
+    if let Some(i) = args.iter().position(|a| a == "--follow-up") {
+        return resume(args, i);
+    }
     let write = args.iter().any(|a| a == "--write");
     let task = read_question(args)?;
     let parent = std::env::var("FLASH_SESSION").ok().filter(|p| Path::new(p).join(".state").is_dir());
@@ -62,6 +65,7 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     agent.session.set(Meta::Title, json!(format!("[sub] {}", task.lines().next().unwrap_or("").chars().take(60).collect::<String>())));
 
     let heartbeat = parent.as_deref().map(|p| Heartbeat::start(Path::new(p), &dir, &task));
+    let before = Usage::default();
     let access = if write { "" } else { " You have read-only access: do not try to change files." };
     app::submit(&mut agent, &format!("{PREFACE}{access}\n\n{task}"), &[])?;
     let (status, answer) = match agent.run_turn() {
@@ -69,7 +73,9 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
         Err(Interrupted) => (Status::Interrupted, String::new()),
     };
     agent.finish(status, &answer)?;
-    drop(heartbeat);
+    if let Some(h) = heartbeat {
+        h.finish(status);
+    }
 
     let m = &agent.session;
     println!("{}", answer.trim_end());
@@ -82,9 +88,67 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
         cost_text(&agent)
     );
     if let Some(p) = parent {
-        report_to_parent(Path::new(&p), &agent, &task, status);
+        report_to_parent(Path::new(&p), &agent, &task, status, &before);
     }
     Ok(if status == Status::Done { 0 } else { 1 })
+}
+
+/// `flash sub --follow-up DIR [MESSAGE]`: continue a finished helper with one more message from the person watching it
+/// (its own config.json keeps it read-only if it was). Only this run's usage is reported to the parent.
+fn resume(args: &[String], i: usize) -> Result<i32> {
+    let Some(target) = args.get(i + 1) else { bail!("usage: flash sub --follow-up SESSION [MESSAGE]") };
+    let dir = if Path::new(target).is_dir() { PathBuf::from(target) } else { commands::sessions_dir().join(target) };
+    if !dir.join(".state").is_dir() {
+        bail!("no helper session {target}");
+    }
+    // no message: only what the person wrote to its .state/inbox.jsonl, which the loop delivers before each call
+    let message = args.iter().enumerate().filter(|(j, a)| *j != i && *j != i + 1 && !a.starts_with("--"))
+        .map(|(_, a)| a.as_str()).collect::<Vec<_>>().join(" ");
+    let meta = commands::meta(&dir);
+    let parent = meta["parent"].as_str().map(String::from).filter(|p| Path::new(p).join(".state").is_dir());
+    std::env::set_var("FLASH_SUB_DEPTH", (depth() + 1).to_string());
+    let launch = Launch { dir: &dir, resuming: true, overrides: &Map::new(), interactive: false };
+    let mut agent = app::open_session(&launch, ui::Display::new(true), Arc::new(AtomicBool::new(false)))?;
+    let before = Usage::of(&agent);
+    let task = meta["title"].as_str().unwrap_or("").trim_start_matches("[sub] ").to_string();
+    let heartbeat = parent.as_deref().map(|p| Heartbeat::start(Path::new(p), &dir, &task));
+    if message.trim().is_empty() {
+        agent.session.set(Meta::Status, json!("running"));
+        agent.save()?;
+    } else {
+        app::submit(&mut agent, &message, &[])?;
+    }
+    let (status, answer) = match agent.run_turn() {
+        Ok(o) => (o.status, o.summary),
+        Err(Interrupted) => (Status::Interrupted, String::new()),
+    };
+    agent.finish(status, &answer)?;
+    if let Some(h) = heartbeat {
+        h.finish(status);
+    }
+    println!("{}", answer.trim_end());
+    if let Some(p) = parent {
+        report_to_parent(Path::new(&p), &agent, &format!("(follow-up) {task}"), status, &before);
+    }
+    Ok(if status == Status::Done { 0 } else { 1 })
+}
+
+/// A helper's counters at one moment, so a resumed run reports only what it added.
+#[derive(Default)]
+struct Usage {
+    turns: u64,
+    input: u64,
+    cached: u64,
+    output: u64,
+    cost: f64,
+}
+
+impl Usage {
+    fn of(agent: &Agent) -> Usage {
+        let m = &agent.session;
+        Usage { turns: m.n(Meta::Turn), input: m.n(Meta::InputTokens), cached: m.n(Meta::CachedTokens),
+                output: m.n(Meta::OutputTokens), cost: m.f(Meta::CostUsd) }
+    }
 }
 
 /// The question: the words after `flash sub`, or stdin for `-` / none.
@@ -128,12 +192,13 @@ fn restrict_to_reading(ov: &mut Map<String, Value>, cwd: &Path) {
 }
 
 /// Append this run's usage to <parent>/.state/subagents.jsonl, which the parent adds to its own totals.
-fn report_to_parent(parent: &Path, agent: &Agent, task: &str, status: Status) {
-    let m = &agent.session;
-    let rec = json!({"session": file_name(&m.dir), "task": task.chars().take(120).collect::<String>(),
-        "status": status.as_str(), "model": agent.cfg.model(), "turns": m.n(Meta::Turn), "input_tokens": m.n(Meta::InputTokens),
-        "cached_tokens": m.n(Meta::CachedTokens), "output_tokens": m.n(Meta::OutputTokens), "cost_usd": m.f(Meta::CostUsd),
-        "cost_known": agent.cost_known()});
+fn report_to_parent(parent: &Path, agent: &Agent, task: &str, status: Status, before: &Usage) {
+    let now = Usage::of(agent);
+    let rec = json!({"session": file_name(&agent.session.dir), "task": task.chars().take(120).collect::<String>(),
+        "status": status.as_str(), "model": agent.cfg.model(), "turns": now.turns.saturating_sub(before.turns),
+        "input_tokens": now.input.saturating_sub(before.input), "cached_tokens": now.cached.saturating_sub(before.cached),
+        "output_tokens": now.output.saturating_sub(before.output),
+        "cost_usd": (((now.cost - before.cost).max(0.0)) * 1e6).round() / 1e6, "cost_known": agent.cost_known()});
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(parent.join(".state/subagents.jsonl")) {
         let _ = writeln!(f, "{rec}");
     }
@@ -144,10 +209,13 @@ fn file_name(p: &Path) -> String {
 }
 
 /// While a helper works, the parent's interface shows it: <parent>/.state/running/<id>.json, refreshed every
-/// second with its turn and current step. Dropping the heartbeat stops it and removes the file.
+/// second with its turn and current step. `finish` leaves the file marked finished, so the row stays (with a ✓)
+/// until the person's next message; dropping it without `finish` (an error) removes the file.
 struct Heartbeat {
     alive: Arc<AtomicBool>,
     file: PathBuf,
+    thread: Option<std::thread::JoinHandle<()>>,
+    record: Arc<std::sync::Mutex<Value>>,
 }
 
 impl Heartbeat {
@@ -157,25 +225,50 @@ impl Heartbeat {
             let _ = std::fs::create_dir_all(d);
         }
         let alive = Arc::new(AtomicBool::new(true));
-        let (alive1, file1, own, task) = (alive.clone(), file.clone(), own.to_path_buf(), task.to_string());
+        let record = Arc::new(std::sync::Mutex::new(Value::Null));
+        let (alive1, file1, own, task, rec1) = (alive.clone(), file.clone(), own.to_path_buf(), task.to_string(), record.clone());
         let started = session::now();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
+            let mut n = 0u32;
             while alive1.load(Ordering::SeqCst) {
-                let rec = json!({"task": task.lines().next().unwrap_or(""), "started": started, "pid": std::process::id(),
-                                 "turn": commands::meta(&own)["turn"], "last": last_step(&own), "dir": own.display().to_string()});
-                let _ = std::fs::write(&file1, rec.to_string());
-                std::thread::sleep(std::time::Duration::from_millis(1000));
+                if n.is_multiple_of(10) {
+                    let rec = json!({"task": task.lines().next().unwrap_or(""), "started": started, "pid": std::process::id(),
+                                     "turn": commands::meta(&own)["turn"], "last": last_step(&own), "dir": own.display().to_string()});
+                    let _ = std::fs::write(&file1, rec.to_string());
+                    *rec1.lock().unwrap() = rec;
+                }
+                n += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            let _ = std::fs::remove_file(&file1);
         });
-        Heartbeat { alive, file }
+        Heartbeat { alive, file, thread: Some(thread), record }
+    }
+
+    /// The helper is done: its row stays, marked with how it ended.
+    fn finish(mut self, status: Status) {
+        self.alive.store(false, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        let mut rec = self.record.lock().unwrap().clone();
+        if let Value::Object(m) = &mut rec {
+            m.insert("finished".into(), json!(status.as_str()));
+            m.insert("ended".into(), json!(session::now()));
+            let _ = std::fs::write(&self.file, rec.to_string());
+        }
+        self.file = PathBuf::new(); // keep it: Drop must not remove it
     }
 }
 
 impl Drop for Heartbeat {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
-        let _ = std::fs::remove_file(&self.file);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        if !self.file.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.file);
+        }
     }
 }
 

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-const SUBCOMMANDS: &[&str] = &["sub", "sessions", "trace", "stats", "models", "doctor", "check", "gc", "update", "mcp", "acp", "web"];
+const SUBCOMMANDS: &[&str] = &["setup", "sub", "sessions", "trace", "stats", "models", "doctor", "check", "gc", "update", "mcp", "acp", "web"];
 
 /// Flags that set one setting to the value that follows them. They also apply after a subcommand.
 const SETTING_FLAGS: &[(&[&str], &str)] = &[
@@ -239,6 +239,7 @@ fn install_ctrlc(cancel: Arc<AtomicBool>) -> Result<()> {
 
 fn run_subcommand(name: &str, words: &[String], args: Args, cwd: &Path) -> Result<i32> {
     match name {
+        "setup" => flash::setup::cmd_setup(),
         "sub" => subagent::run(words, &args.overrides),
         "sessions" => commands::cmd_sessions(words),
         "trace" => commands::cmd_trace(words),
@@ -308,6 +309,16 @@ fn run() -> Result<i32> {
     }
 
     let headless = args.print.is_some() || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal();
+    // the first start of the chat, with nothing set up and nothing given on the command line: set it up
+    if !headless && flash::setup::first_run() && !args.overrides.contains_key("model") && !args.overrides.contains_key("provider") {
+        flash::tui::start(None)?;
+        let r = flash::setup::run(true);
+        flash::tui::stop();
+        if let Ok(Some(c)) = &r {
+            println!("{}\nsaved to ~/.flash/config.json (change it any time: /config, or flash setup)\n", flash::setup::summary(c));
+        }
+        r?;
+    }
     let task = read_task(&args)?;
     let (dir, resuming) = pick_session(&args, args.session_dir.as_deref(), &cwd)?;
     let cancel = Arc::new(AtomicBool::new(false));

@@ -115,7 +115,7 @@ pub(super) fn short(s: &str, n: usize) -> String {
     }
 }
 
-pub(super) fn human(n: u64) -> String {
+pub fn human(n: u64) -> String {
     match n {
         n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
         n if n >= 10_000 => format!("{:.0}K", n as f64 / 1e3),
@@ -124,7 +124,7 @@ pub(super) fn human(n: u64) -> String {
     }
 }
 
-pub(super) fn secs(d: Duration) -> String {
+pub fn secs(d: Duration) -> String {
     let s = d.as_secs();
     if s >= 60 { format!("{}m{:02}s", s / 60, s % 60) } else { format!("{s}s") }
 }

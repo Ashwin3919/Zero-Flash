@@ -89,6 +89,7 @@ impl Agent {
     }
 
     fn run_turn_inner(&mut self) -> Result<Outcome, Interrupted> {
+        self.on_backup = false; // each message tries the main model first
         let start_turn = self.session.n(Meta::Turn);
         let mut empty = 0;
         let mut progress = (self.cfg.get("progress_updates").and_then(|v| v.as_bool()) == Some(true)).then(Reminder::new);

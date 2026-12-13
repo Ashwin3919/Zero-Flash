@@ -28,6 +28,7 @@ Any setting can be overridden per run: `flash -m MODEL --provider P --api-base U
 
 | Subcommand | What it does |
 |---|---|
+| `flash setup` | choose the service, API key, and main, backup and cheap models (runs by itself the first time) |
 | `flash sessions [--all] [--subagents]` | list sessions in this folder (`--all`: every folder) |
 | `flash sessions show ID` | details of one session |
 | `flash sessions export ID [FILE.html\|FILE.md]` | save a session as a page or Markdown |
@@ -57,15 +58,20 @@ mode, context use, tokens, cost and model.
 | `↑` / `↓` | message history, or move through the `/` and `@` menu |
 | `Esc` | stop the running turn |
 | `Ctrl+C` | stop a turn or clear the input; twice on an empty input: quit |
-| `Ctrl+D` | quit |
+| `Ctrl+X` | quit, at any time (stops a running turn first) |
+| `Ctrl+D` | quit, on an empty input |
 | `Ctrl+L` | clear the screen |
-| `↓` then `Enter` on a subagent row | open that helper's session; `Esc` comes back |
+| `↓` then `Enter` on a subagent row | open that helper's session (running or finished) and message it; `Esc` comes back |
 | typing while it works | queues a message for the model's next step |
 | `@path/to/file` | add a file's text (or a folder's listing) to the message |
 | an image path or dropped image | attach the image |
 | `!command` | run a shell command yourself; its output goes into the model's context |
 
 ## Chat commands
+
+Commands that take one choice from a list open a picker when typed alone: `↑`/`↓` move, typing filters, `⏎`
+chooses, `Esc` cancels. These are `/model`, `/effort`, `/permissions`, `/sandbox`, `/theme`, `/thinking`, `/chores`,
+`/memory`, `/resume`, `/enter` and `/rewind`. Typing the choice after the command (`/effort max`) still works.
 
 **Conversation**
 
@@ -76,7 +82,7 @@ mode, context use, tokens, cost and model.
 | `/rewind [N]` | go back to before one of your messages: conversation, files, or both (also `/checkpoint`) |
 | `/copy [N\|code]` | copy the last reply (`2`: the one before; `code`: its code block) |
 | `/fork` | copy this conversation into a new session (also `/branch`) |
-| `/btw QUESTION` | a side question, answered but not added to the conversation |
+| `/btw QUESTION` | a side question, answered right away (even while a turn runs) and not added to the conversation |
 | `/compact [FOCUS]` | summarize older messages now, optionally saying what to keep |
 | `/context` | what fills the context; `/context edit` opens the transcript in `$EDITOR` |
 | `/recap` | a one-line summary of the session |
@@ -92,7 +98,7 @@ mode, context use, tokens, cost and model.
 |---|---|
 | `/subtask [--write] TASK` | a helper agent works in the background; its answer comes back into the context |
 | `/tasks` | running and finished helper agents (also `/bashes`) |
-| `/enter [N]` | open a helper's session live and message it (also `/agents`) |
+| `/enter [N]` | open a helper's session and message it; a finished one picks up where it stopped (also `/agents`) |
 
 **Project**
 
@@ -115,7 +121,7 @@ mode, context use, tokens, cost and model.
 | `/resume [ID]` | switch to an earlier session; no id lists them (also `/continue`) |
 | `/rename TITLE` | name this session |
 | `/status`, `/usage` | model, key, context size, tokens, cost (also `/cost`, `/stats`) |
-| `/config [KEY=VALUE]` | show or set this session's settings (also `/settings`) |
+| `/config` | set up your defaults: service, API key, main, backup and cheap models; `/config show` lists this session's settings; `/config KEY=VALUE` changes one for this session (also `/settings`) |
 | `/session` | where this session is saved |
 | `/quit` | leave (also `/exit`) |
 
@@ -123,7 +129,7 @@ mode, context use, tokens, cost and model.
 
 | Command | What it does |
 |---|---|
-| `/model [NAME]` | switch model; no name lists what the service offers |
+| `/model [NAME]` | switch model; no name opens a picker of what the service offers (↑↓, type to filter, ⏎) |
 | `/effort LEVEL` | `low` `medium` `high` `xhigh` `max` `none` |
 | `/chores [MODEL\|off]` | cheaper model for compaction, `/commit` and subagents |
 
@@ -214,7 +220,7 @@ resume. Command-line flags win over both.
 | `provider` | `anthropic` | `anthropic` or `openai-chat` |
 | `model` | `claude-opus-5-5` | model name sent to the API |
 | `api_base` | provider's | base URL (`openai-chat` needs one) |
-| `api_key_env` | provider's | environment variable with the key |
+| `api_key_env` | provider's | the key's name: an environment variable, else the key saved under that name in `keys.json` |
 | `reasoning_effort` | `high` | `low` … `max`, `none` |
 | `max_output_tokens` | model max | cap per call |
 | `context_window` | known models | window shown to the model; sets the compaction point |
@@ -237,6 +243,7 @@ resume. Command-line flags win over both.
 | `snapshots` | `true` | per-message snapshots for `/undo` |
 | `show_diffs` | `true` | diff after each turn in chat |
 | `ui` | interface | `classic` for the plain line-by-line chat |
+| `backup_model` | none | used for the rest of a message when the main model is down, overloaded, rate-limited or unknown |
 | `chore_model` | none | cheaper model for compaction, `/commit`, subagents |
 | `subagents` | `true` | let the model start helper agents |
 | `subagent_model` | `chore_model` | model for subagents |
@@ -250,6 +257,7 @@ resume. Command-line flags win over both.
 ```
 ~/.flash/
   config.json        your defaults, hooks, MCP servers, remembered permissions
+  keys.json          API keys saved by setup, by name (mode 600)
   AGENTS.md          your instructions for every session
   skills/            your skills
   history            chat input history
@@ -262,5 +270,5 @@ Set `FLASH_HOME` to move all of it.
 
 ## Not included
 
-The OpenAI Responses API, ChatGPT/Copilot/Vertex sign-in, saved API keys, a full-screen TUI (the chat is inline so
+The OpenAI Responses API, ChatGPT/Copilot/Vertex sign-in, a full-screen TUI (the chat is inline so
 the terminal keeps its scrollback), and Freehand's desktop app (`flash web` covers the browser).

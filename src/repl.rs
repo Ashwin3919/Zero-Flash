@@ -46,6 +46,19 @@ pub struct Repl {
     later: Vec<String>,
     /// Finished /subtask runs waiting to be shown: (task, answer).
     subtasks: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// Side questions asked during a turn: where their answers arrive, and how many are still out.
+    asides: (std::sync::mpsc::Sender<turn::AsideDone>, std::sync::mpsc::Receiver<turn::AsideDone>),
+    asides_pending: usize,
+}
+
+/// Ctrl+X in the classic chat: quit, whatever is typed.
+struct QuitKey;
+
+impl rustyline::ConditionalEventHandler for QuitKey {
+    fn handle(&self, _: &rustyline::Event, _: rustyline::RepeatCount, _: bool, _: &rustyline::EventContext) -> Option<rustyline::Cmd> {
+        crate::tui::request_quit();
+        Some(rustyline::Cmd::Interrupt)
+    }
 }
 
 fn editor(vim: bool) -> Result<Rl> {
@@ -58,6 +71,7 @@ fn editor(vim: bool) -> Result<Rl> {
     let sessions = commands::all_sessions().iter().take(50).filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
     rl.set_helper(Some(Complete { files: FilenameCompleter::new(), sessions }));
     let _ = rl.load_history(&crate::config::flash_home().join("history"));
+    rl.bind_sequence(rustyline::KeyEvent::ctrl('X'), rustyline::EventHandler::Conditional(Box::new(QuitKey)));
     Ok(rl)
 }
 
@@ -77,13 +91,17 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
     let classic = overrides.get("ui").and_then(|v| v.as_str()) == Some("classic")
         || user_pref("ui").and_then(|v| v.as_str().map(|s| s == "classic")).unwrap_or(false)
         || std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
-    let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![], subtasks: Arc::new(std::sync::Mutex::new(vec![])) };
+    let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![], subtasks: Arc::new(std::sync::Mutex::new(vec![])),
+                       asides: std::sync::mpsc::channel(), asides_pending: 0 };
     if !classic {
         return r.run_tui(resuming, first);
     }
     r.banner(resuming);
     let mut pending = first;
     loop {
+        if crate::tui::quit_requested() {
+            break;
+        }
         if pending.is_none() && !r.later.is_empty() {
             pending = Some(r.later.remove(0));
         }
@@ -156,7 +174,7 @@ impl Repl {
         self.say(&if resuming {
             format!("continuing “{}” ({} items) · /help for commands", commands::title(&a.session.dir), a.items().len())
         } else {
-            "/help for commands · Ctrl+C stops a turn · Ctrl+D quits".into()
+            "/help for commands · Ctrl+C stops a turn · Ctrl+X quits".into()
         });
     }
 
@@ -175,6 +193,7 @@ impl Repl {
                     buf.push_str(&line);
                     return Some(buf);
                 }
+                Err(ReadlineError::Interrupted) if crate::tui::quit_requested() => return None,
                 Err(ReadlineError::Interrupted) => {
                     buf.clear();
                     continue;
@@ -379,6 +398,22 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         Ok(())
     }
 
+    /// Show side answers that arrived after their turn ended; `wait`: block until every one is in.
+    fn collect_asides(&mut self, wait: bool) {
+        while self.asides_pending > 0 {
+            let got = if wait { self.asides.1.recv().ok() } else { self.asides.1.try_recv().ok() };
+            let Some((q, r)) = got else { break };
+            self.asides_pending -= 1;
+            turn::print_aside(&q, &r, self.agent.ui.theme);
+            if let Ok(a) = r {
+                self.agent.record_aside(&a);
+                if crate::tui::active() {
+                    crate::tui::set_stats(self.agent.tui_stats());
+                }
+            }
+        }
+    }
+
     /// Subtasks that finished since the last look: shown, and added to the model's context.
     fn collect_subtasks(&mut self) -> Result<()> {
         let done: Vec<(String, String)> = std::mem::take(&mut *self.subtasks.lock().unwrap());
@@ -400,6 +435,9 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         let mut out = vec![];
         for e in std::fs::read_dir(st.join("running")).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default() {
             let v: Value = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            if v["finished"].is_string() {
+                continue; // listed below, from subagents.jsonl
+            }
             if let Some(d) = v["dir"].as_str() {
                 out.push((d.to_string(), format!("⠿ running  {}", v["task"].as_str().unwrap_or("").chars().take(70).collect::<String>())));
             }
@@ -422,6 +460,9 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         let mut any = false;
         for e in std::fs::read_dir(st.join("running")).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default() {
             let v: Value = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            if v["finished"].is_string() {
+                continue;
+            }
             crate::out!("  {} {}  {}", self.agent.ui.accent("⠿ running"), v["task"].as_str().unwrap_or(""),
                 self.agent.ui.dim(&format!("turn {} · {:.0}s · {}", v["turn"].as_u64().unwrap_or(0), now - v["started"].as_f64().unwrap_or(now), v["last"].as_str().unwrap_or(""))));
             any = true;
@@ -462,6 +503,9 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         let mut ed = crate::tui::Editor::new(history, Box::new(move |before: &str| popup_for(before, &wd, &sessions)));
         let mut pending = first;
         let code = loop {
+            if crate::tui::quit_requested() {
+                break 0;
+            }
             if pending.is_none() && !self.later.is_empty() {
                 pending = Some(self.later.remove(0));
             }
@@ -472,13 +516,19 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
                     loop {
                         match crate::tui::next_event(std::time::Duration::from_millis(120)) {
                             Some(ev) => match ed.handle(ev, false) {
-                                crate::tui::Input::Open(dir) => view_session(Path::new(&dir), None),
+                                crate::tui::Input::Open(dir) => {
+                                    view_session(Path::new(&dir), None);
+                                    if crate::tui::quit_requested() {
+                                        break;
+                                    }
+                                }
                                 crate::tui::Input::Submit(t) => { got = Some(t); break; }
                                 crate::tui::Input::Quit => break,
                                 _ => {}
                             },
                             None => {
                                 crate::tui::tick();
+                                self.collect_asides(false);
                                 if !self.subtasks.lock().unwrap().is_empty() {
                                     let _ = self.collect_subtasks();
                                 }

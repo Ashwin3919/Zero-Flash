@@ -30,7 +30,11 @@ impl Mock {
             for mut req in server.incoming_requests() {
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
-                seen.lock().unwrap().push(serde_json::from_str(&body).unwrap_or(Value::Null));
+                let mut v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                if let (Some(o), Some(h)) = (v.as_object_mut(), req.headers().iter().find(|h| h.field.equiv("Authorization"))) {
+                    o.insert("_auth".into(), json!(h.value.as_str()));
+                }
+                seen.lock().unwrap().push(v);
                 let response = match replies.next() {
                     Some(Reply::Stream(chunks)) => {
                         let mut sse: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
@@ -166,4 +170,87 @@ fn rejects_unknown_options() {
     let out = Command::new(env!("CARGO_BIN_EXE_flash")).arg("--no-such-flag").output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown option --no-such-flag"));
+}
+
+/// A helper that finished keeps its row (marked finished); a message written to its inbox continues it with
+/// `flash sub --follow-up`, and only the follow-up's own usage is reported to the parent.
+#[test]
+fn a_finished_helper_can_be_followed_up() {
+    let dir = Scratch::new("followup");
+    let mock = Mock::start(vec![answer("parent ready"), answer("first answer"), answer("second answer")]);
+    let out = flash(&dir, &mock, &["-q", "-p", "hello"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let sub = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_flash"))
+            .env("FLASH_HOME", dir.0.join("home"))
+            .env("FLASH_E2E_KEY", "test-key")
+            .env("FLASH_SESSION", dir.session())
+            .env_remove("FLASH_SUB_DEPTH")
+            .current_dir(dir.work())
+            .arg("sub")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = sub(&["what is in this folder?"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("first answer"));
+
+    let reports = || std::fs::read_to_string(dir.session().join(".state/subagents.jsonl")).unwrap();
+    let first: Value = serde_json::from_str(reports().lines().next().unwrap()).unwrap();
+    let id = first["session"].as_str().unwrap().to_string();
+    let row = read_json(&dir.session().join(".state/running").join(format!("{id}.json")));
+    assert_eq!(row["finished"], json!("done"), "the row stays, marked finished: {row}");
+
+    let helper = dir.0.join("home/sessions").join(&id);
+    std::fs::write(helper.join(".state/inbox.jsonl"), "{\"text\": \"and the tests?\"}\n").unwrap();
+    let out = sub(&["--follow-up", helper.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("second answer"));
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[2]["messages"].to_string().contains("and the tests?"), "the inbox message reached the model");
+
+    let lines: Vec<Value> = reports().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1]["turns"], json!(1), "only the follow-up's turns: {}", lines[1]);
+    assert_eq!(lines[1]["input_tokens"], json!(120), "only the follow-up's tokens: {}", lines[1]);
+    assert_eq!(read_json(&helper.join(".state/meta.json"))["status"], json!("done"));
+}
+
+/// The main model is down: the call goes to backup_model, the answer comes back, and the journal says so.
+#[test]
+fn falls_back_to_the_backup_model() {
+    let dir = Scratch::new("backup");
+    std::fs::create_dir_all(dir.0.join("home")).unwrap();
+    std::fs::write(dir.0.join("home/config.json"), r#"{"backup_model": "spare", "max_retries": 0}"#).unwrap();
+    let mock = Mock::start(vec![Reply::Status(503, r#"{"error": {"message": "overloaded"}}"#), answer("from the spare")]);
+    let out = flash(&dir, &mock, &["-q", "-p", "hello"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "from the spare");
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["model"], json!("mock"));
+    assert_eq!(reqs[1]["model"], json!("spare"));
+    let journal = std::fs::read_to_string(dir.session().join("log/journal.jsonl")).unwrap();
+    assert!(journal.contains("\"backup_model\""), "{journal}");
+}
+
+/// A key saved by `flash setup` in ~/.flash/keys.json is used when the environment does not have it.
+#[test]
+fn uses_a_key_saved_in_keys_json() {
+    let dir = Scratch::new("keysjson");
+    std::fs::create_dir_all(dir.0.join("home")).unwrap();
+    std::fs::write(dir.0.join("home/keys.json"), r#"{"FLASH_SAVED_KEY": "saved-key-1"}"#).unwrap();
+    let mock = Mock::start(vec![answer("ok")]);
+    let out = Command::new(env!("CARGO_BIN_EXE_flash"))
+        .env("FLASH_HOME", dir.0.join("home"))
+        .env_remove("FLASH_SAVED_KEY")
+        .args(["--provider", "openai-chat", "--api-base", &mock.base, "--api-key-env", "FLASH_SAVED_KEY", "-m", "mock"])
+        .arg("-C").arg(dir.work()).arg("--session-dir").arg(dir.session())
+        .args(["-q", "-p", "hi"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(mock.requests()[0]["_auth"], json!("Bearer saved-key-1"));
 }
