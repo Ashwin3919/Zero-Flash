@@ -285,7 +285,7 @@ impl Repl {
     /// The largest parts of one kind: where they are in the transcript and how they start.
     fn context_kind(&self, kind: &str) {
         let mut parts: Vec<_> = self.context_parts().into_iter().filter(|p| p.0 == kind).collect();
-        parts.sort_by(|a, b| b.1.cmp(&a.1));
+        parts.sort_by_key(|a| std::cmp::Reverse(a.1));
         crate::out!("  {}", self.agent.ui.accent(&format!("{kind}: the largest of {}", parts.len())));
         for (_, n, i, preview) in parts.iter().take(10) {
             let at = i.map(|i| format!("item {i}")).unwrap_or_default();

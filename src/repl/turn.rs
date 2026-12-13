@@ -355,10 +355,8 @@ impl TurnView for Tui<'_> {
                     Queued::Aside => crate::tui::hint("asking on the side…"),
                 }
             }
-            Input::Interrupt => {
-                if w.stop() {
-                    crate::tui::hint("stopping…");
-                }
+            Input::Interrupt if w.stop() => {
+                crate::tui::hint("stopping…");
             }
             _ => {}
         }
