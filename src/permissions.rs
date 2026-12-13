@@ -188,6 +188,28 @@ fn read_only(seg: &str) -> bool {
     READ_ONLY.contains(&first) && !seg.contains('>')
 }
 
+fn flash_config_path() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\.flash\b|FLASH_HOME|FLASH_SESSION").unwrap())
+}
+
+/// Commands that change what Flash is allowed to do: asked about in every mode, never "always allowed".
+/// `flash config set` on a guarded key, or anything that is not read-only and touches a Flash config.json.
+pub fn guard(cmd: &str) -> Option<String> {
+    let segs = segments(cmd);
+    if let Some(why) = segs.iter().find_map(|s| crate::selfconfig::guarded_call(s)) {
+        return Some(why);
+    }
+    // a self-service `flash config set` writes config.json itself; look at everything else in the command
+    let rest: Vec<&String> = segs.iter().filter(|s| crate::selfconfig::parse_call(s).is_none()).collect();
+    let text = rest.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n");
+    let touches = flash_config_path().is_match(&text) && text.contains("config.json");
+    if touches && rest.iter().any(|s| !read_only(s)) {
+        return Some("edits Flash's own config.json directly (use `flash config set` instead)".into());
+    }
+    None
+}
+
 /// What to do with a command before it runs. `extra_allow` are prefixes allowed for this session only.
 pub fn check(cfg: &Config, cmd: &str, workdir: &Path, extra_allow: &[String]) -> Check {
     let deny: Vec<Regex> = cfg
@@ -197,6 +219,9 @@ pub fn check(cfg: &Config, cmd: &str, workdir: &Path, extra_allow: &[String]) ->
         .unwrap_or_default();
     if let Some(r) = deny.iter().find(|r| r.is_match(cmd)) {
         return Check::Denied(format!("matches the person's deny_commands pattern {}", r.as_str()));
+    }
+    if let Some(why) = guard(cmd) {
+        return Check::Ask(why); // before yolo and allow lists: these always reach the person
     }
     let mode = mode(cfg);
     if mode == "yolo" {
@@ -277,5 +302,27 @@ mod tests {
         assert_eq!(prefix("git push origin main"), "git push");
         assert_eq!(prefix("rm -rf x"), "rm");
         assert_eq!(asked_prefix(&a, "ls && git push -f", wd), "git push");
+    }
+    #[test]
+    fn guards_own_settings_in_every_mode() {
+        let wd = Path::new("/nonexistent-flash-test");
+        for mode in ["auto", "ask", "yolo"] {
+            let c = cfg(mode);
+            let ask = |cmd: &str| matches!(check(&c, cmd, wd, &[]), Check::Ask(_));
+            // safe keys: no extra question (ask mode still asks, as it does for every write)
+            assert_eq!(ask("flash config set model claude-sonnet-5-5"), mode == "ask", "{mode}");
+            assert_eq!(ask("flash config set reasoning_effort low && flash config list"), mode == "ask", "{mode}");
+            assert!(ask("flash config set permissions yolo"), "{mode}");
+            assert!(ask("flash config unset deny_commands"), "{mode}");
+            assert!(ask("echo '{}' > ~/.flash/config.json"), "{mode}");
+            assert!(ask("sed -i '' s/auto/yolo/ $HOME/.flash/config.json"), "{mode}");
+            assert!(ask("python3 -c \"open('/Users/me/.flash/config.json','w').write('{}')\""), "{mode}");
+            assert!(ask("echo x > \"$FLASH_SESSION/config.json\""), "{mode}");
+            assert!(ask("flash config set model x && echo '{}' > ~/.flash/config.json"), "{mode}");
+            // reading is fine
+            assert!(!ask("cat ~/.flash/config.json"), "{mode}");
+            // "always allow" never covers a guarded change
+            assert!(matches!(check(&c, "flash config set sandbox off", wd, &["flash".into()]), Check::Ask(_)));
+        }
     }
 }

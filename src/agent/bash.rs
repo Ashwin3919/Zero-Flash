@@ -34,6 +34,10 @@ impl Agent {
                     crate::permissions::Approval::Allow => {
                         self.session.journal("approved", json!({"command": cmd, "always": false}));
                     }
+                    crate::permissions::Approval::AllowAlways if crate::permissions::guard(&cmd).is_some() => {
+                        // a guarded settings change is approved once, never remembered
+                        self.session.journal("approved", json!({"command": cmd, "always": false}));
+                    }
                     crate::permissions::Approval::AllowAlways => {
                         let p = crate::permissions::asked_prefix(&self.cfg, &cmd, &workdir);
                         let _ = crate::permissions::remember(&workdir, &p);
@@ -79,6 +83,15 @@ say in your reply what needs to be run.", crate::permissions::mode(&self.cfg))
                 hooks::run("post_bash", json!({"command": cmd, "exit_code": o.exit_code, "duration_s": o.duration,
                     "session": self.session.dir.display().to_string()}), &workdir, false);
                 self.ui.tool_end(o.exit_code, o.duration, o.killed, &o.text);
+                if o.exit_code == 0 {
+                    let applied = crate::selfconfig::apply_live(&crate::permissions::segments(&cmd), &mut self.cfg);
+                    if !applied.is_empty() {
+                        self.session.journal("settings_changed", json!({"keys": applied}));
+                        let now: Vec<String> = applied.iter().map(|k| format!("{k} = {}", self.cfg.get(k).cloned().unwrap_or(Value::Null))).collect();
+                        self.ui.info(&format!("settings changed: {}", now.join(", ")));
+                        return Ok(format!("{}\n[flash: applied to this session from now on: {}]", o.text, now.join(", ")));
+                    }
+                }
                 Ok(o.text)
             }
             Err(BashError::Cancelled) => Err(Interrupted),

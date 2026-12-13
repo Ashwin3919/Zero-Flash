@@ -27,6 +27,7 @@ pub mod render;
 pub mod repl;
 pub mod retry;
 pub mod sandbox;
+pub mod selfconfig;
 pub mod session;
 pub mod setup;
 pub mod snapshots;
