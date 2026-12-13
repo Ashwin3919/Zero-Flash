@@ -83,6 +83,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("Conversation", "/rewind", "go back to before one of your messages: the conversation, the files, or both; an undo further back (also /checkpoint)", rewind).aka(&["/checkpoint"]).pick(pick_rewind),
     cmd("Conversation", "/compact", "summarize older messages now, optionally with a focus for the summary", compact).pick(pick_compact),
     cmd("Conversation", "/context", "what fills the context, by kind: look closer at one, or edit the transcript", context).args(&["edit"]),
+    cmd("Conversation", "/steps", "what the last answer did: every command it ran; ⏎ shows one's full output (also Ctrl+O)", steps),
     cmd("Conversation", "/recap", "a one-line summary of this session", recap),
     cmd("Conversation", "/focus", "hide tool details: your messages and the answers only", focus).args(ON_OFF).pick(pick_focus),
     cmd("Conversation", "/thinking", "show the model's reasoning as it streams, or leave it out", thinking).args(ON_OFF).pick(pick_thinking),
@@ -133,6 +134,7 @@ const ON_OFF: &[&str] = &["on", "off"];
 /// Picker values that mean "ask for more next" rather than a value to use.
 const ASK_TEXT: &str = "\u{1}text";
 const ASK_BRANCH: &str = "\u{1}branch";
+const ASK_AUTO: &str = "\u{1}auto";
 
 /// The command a typed name (or alias) runs.
 pub fn find(name: &str) -> Option<&'static Command> {
@@ -229,6 +231,8 @@ impl Repl {
         if let Some(g) = a.session.str(Meta::Goal) {
             v.push(("/goal", g.chars().take(30).collect()));
         }
+        let point = crate::tui::strip_ansi(&self.compact_point_text());
+        v.push(("/compact", format!("auto at {}", point.split(" ·").next().unwrap_or(&point))));
         v.retain(|(_, s)| !s.is_empty());
         *MENU_VALUES.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = v;
     }
@@ -469,6 +473,11 @@ fn btw(r: &mut Repl, arg: &str) -> Result<Flow> {
     Ok(Continue)
 }
 
+fn steps(r: &mut Repl, _: &str) -> Result<Flow> {
+    r.steps_view();
+    Ok(Continue)
+}
+
 fn recap(r: &mut Repl, _: &str) -> Result<Flow> {
     side_question(r, "Summarize this whole session in one line: what was asked, what was done, what is open.");
     Ok(Continue)
@@ -480,6 +489,10 @@ fn rewind(r: &mut Repl, arg: &str) -> Result<Flow> {
 }
 
 fn compact(r: &mut Repl, arg: &str) -> Result<Flow> {
+    if arg == ASK_AUTO {
+        r.compact_point_setting()?;
+        return Ok(Continue);
+    }
     let focus;
     let arg = if arg == ASK_TEXT {
         match ask_text("what should the summary keep?", "e.g. the API design decisions, the failing test", "") {
@@ -1340,7 +1353,7 @@ fn vim(r: &mut Repl, arg: &str) -> Result<Flow> {
 }
 
 const KEYS_HELP: &str = "While it works: Esc stops the turn; type and press Enter to queue a message for its next step.\n\
-Keys: Tab completes commands, @paths and files; Ctrl+X quits (Ctrl+D on an empty line too); end a line with \\ to continue it.\n\
+Keys: Tab completes commands, @paths and files; Ctrl+O shows what the last answer did; Ctrl+X quits (Ctrl+D on an empty line too); end a line with \\ to continue it.\n\
 @path adds a file's text (or a folder's listing) to the message; image files named in a message are attached.\n\
 !command runs a shell command yourself and adds its output to the model's context.\n\
 In every list: ↑↓ move · type to filter · ⏎ choose · esc back.";
@@ -1466,10 +1479,11 @@ fn pick_copy(r: &Repl) -> Option<Choices> {
     (!items.is_empty()).then(|| Choices { title: "copy to the clipboard (1 = the last reply)".into(), items, current: None })
 }
 
-fn pick_compact(_: &Repl) -> Option<Choices> {
+fn pick_compact(r: &Repl) -> Option<Choices> {
     Some(Choices { title: "summarize older messages".into(), items: vec![
         (String::new(), "now".into()),
         (ASK_TEXT.into(), "now, with a focus   \x1b[2mwhat the summary should keep\x1b[0m".into()),
+        (ASK_AUTO.into(), format!("automatically at: {}   \x1b[2m← → to change\x1b[0m", r.compact_point_text())),
     ], current: None })
 }
 

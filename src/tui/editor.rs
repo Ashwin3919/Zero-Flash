@@ -13,6 +13,8 @@ pub enum Input {
     Interrupt,
     /// Enter on a selected subagent row: its session folder.
     Open(String),
+    /// Ctrl+O: show what the last answer did.
+    Steps,
     None,
 }
 
@@ -171,6 +173,7 @@ impl Editor {
                         super::request_quit();
                         result = Input::Quit;
                     }
+                    KeyCode::Char('o') if ctrl && !working => result = Input::Steps,
                     KeyCode::Char('j') if ctrl => {
                         p.input.insert(p.cursor, '\n');
                         p.cursor += 1;

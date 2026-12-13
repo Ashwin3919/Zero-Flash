@@ -31,6 +31,8 @@ Preserve exact paths, decisions, constraints and pending work. Do not infer late
 pub struct Settings {
     pub enabled: bool,
     pub threshold_tokens: Option<u64>,
+    /// Compact when the context passes this % of the window (set with /config or /compact); None: at the edge.
+    pub threshold_percent: Option<u64>,
     pub reserve_tokens: u64,
     pub keep_recent_tokens: u64,
 }
@@ -41,6 +43,7 @@ pub fn settings(cfg: &Config) -> Settings {
     Settings {
         enabled: c.and_then(|c| c.get("enabled")).and_then(|v| v.as_bool()).unwrap_or(false),
         threshold_tokens: g("threshold_tokens"),
+        threshold_percent: g("threshold_percent").filter(|p| (1..=99).contains(p)),
         reserve_tokens: g("reserve_tokens").unwrap_or(16384),
         keep_recent_tokens: g("keep_recent_tokens").unwrap_or(20000),
     }
@@ -52,7 +55,8 @@ pub fn threshold(window: Option<u64>, s: &Settings) -> Option<u64> {
     match window.filter(|w| *w > 0) {
         Some(w) => {
             let limit = w.saturating_sub(s.reserve_tokens).max(1);
-            Some(fixed.map(|f| f.min(limit)).unwrap_or(limit))
+            let at = fixed.map(|f| f.min(limit)).unwrap_or(limit);
+            Some(s.threshold_percent.map(|p| at.min(w * p / 100)).unwrap_or(at))
         }
         None => fixed,
     }
@@ -261,7 +265,11 @@ mod tests {
         assert!(prompt(&p.history, "", false).contains("<conversation>"));
         // a call still waiting for its result: no compaction
         assert!(prepare(&items[..6], 500).is_none());
-        assert_eq!(threshold(Some(256000), &Settings { enabled: false, threshold_tokens: None, reserve_tokens: 16384, keep_recent_tokens: 1 }), Some(239616));
+        let s = |pct: Option<u64>| Settings { enabled: false, threshold_tokens: None, threshold_percent: pct, reserve_tokens: 16384, keep_recent_tokens: 1 };
+        assert_eq!(threshold(Some(256000), &s(None)), Some(239616));
+        assert_eq!(threshold(Some(1_000_000), &s(Some(80))), Some(800_000), "a percent of the window");
+        assert_eq!(threshold(Some(100_000), &s(Some(95))), Some(83_616), "never past the window's edge");
+        assert_eq!(threshold(None, &s(Some(80))), None, "no window: no percent");
         assert!(overflow(400, None, "prompt is too long: 300000 tokens"));
         assert!(!overflow(429, None, "rate limit: too many requests"));
     }

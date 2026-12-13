@@ -496,6 +496,46 @@ pub fn pick(title: &str, items: &[String], start: Option<usize>, mark: Option<us
     answer
 }
 
+/// The slider's bar: `positions` cells, filled up to `at`.
+fn slider_bar(at: usize, positions: usize) -> String {
+    let cells = 30usize;
+    let filled = if positions <= 1 { cells } else { (at * cells).div_ceil(positions - 1).min(cells) };
+    format!("\x1b[36m{}\x1b[2m{}\x1b[0m", "█".repeat(filled.max(1)), "░".repeat(cells - filled.max(1)))
+}
+
+/// Choose one of `positions` with ← and → (Home/End jump to the ends), in the live area: Enter keeps it, Esc goes
+/// back without a change. `at`: where it starts. Returns the chosen index.
+pub fn slide(title: &str, help: &str, positions: &[String], at: usize) -> Option<usize> {
+    let mut i = at.min(positions.len().saturating_sub(1));
+    let start = i;
+    let answer = loop {
+        let mut lines = vec![format!("\x1b[1m{title}\x1b[0m")];
+        if !help.is_empty() {
+            lines.push(format!("\x1b[2m{help}\x1b[0m"));
+        }
+        let was = if i != start { format!("   \x1b[2m(was {})\x1b[0m", positions[start]) } else { String::new() };
+        lines.push(format!("◀ {} ▶   \x1b[1m{}\x1b[0m{was}", slider_bar(i, positions.len()), positions[i]));
+        lines.push("\x1b[2m← → change · ⏎ keep · esc back\x1b[0m".into());
+        set_ask(Some(lines));
+        match next_event(Duration::from_millis(100)) {
+            Some(Event::Key(KeyEvent { code, modifiers, kind, .. })) if kind != KeyEventKind::Release => match code {
+                KeyCode::Esc => break None,
+                KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => break None,
+                KeyCode::Enter => break Some(i),
+                KeyCode::Left | KeyCode::Down | KeyCode::Char('h') => i = i.saturating_sub(1),
+                KeyCode::Right | KeyCode::Up | KeyCode::Char('l') => i = (i + 1).min(positions.len().saturating_sub(1)),
+                KeyCode::Home => i = 0,
+                KeyCode::End => i = positions.len().saturating_sub(1),
+                _ => {}
+            },
+            None => tick(),
+            _ => {}
+        }
+    };
+    set_ask(None);
+    answer
+}
+
 /// A one-key choice in the live area: returns the key pressed among `keys` (Esc and Ctrl+C give 'n').
 pub fn choose(lines: Vec<String>, keys: &[char]) -> char {
     set_ask(Some(lines));

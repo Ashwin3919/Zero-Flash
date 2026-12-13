@@ -57,6 +57,7 @@ mode, context use, tokens, cost and model.
 | `Tab` | complete `/commands`, their arguments, `@paths` and file names |
 | `↑` / `↓` | message history, or move through the `/` and `@` menu |
 | `Esc` | stop the running turn |
+| `Ctrl+O` | what the last answer did: every command it ran; `Enter` shows one's full output, `Esc` goes back |
 | `Ctrl+C` | stop a turn or clear the input; twice on an empty input: quit |
 | `Ctrl+X` | quit, at any time (stops a running turn first) |
 | `Ctrl+D` | quit, on an empty input |
@@ -77,6 +78,7 @@ chooses, `Esc` cancels. These are `/model`, `/effort`, `/permissions`, `/sandbox
 
 | Command | What it does |
 |---|---|
+| `/steps` | the same list as `Ctrl+O` |
 | `/diff [all\|PATH]` | file changes since your last message (`all`: since the first) |
 | `/undo` | put files back as they were before your last message (asks first) |
 | `/rewind [N]` | go back to before one of your messages: conversation, files, or both (also `/checkpoint`) |
@@ -244,7 +246,7 @@ resume. Command-line flags win over both.
 | `stream_idle_timeout_ms` | `300000` | reconnect after this long without data |
 | `status_line` | `true` | append the turn/context/cost line the model sees |
 | `progress_updates` | on in chat | ask the model for short progress updates |
-| `compaction` | `{"enabled": false}` | `threshold_tokens`, `reserve_tokens` (16384), `keep_recent_tokens` (20000); off still compacts at the window edge |
+| `compaction` | `{"enabled": false}` | `threshold_tokens`, `reserve_tokens` (16384), `keep_recent_tokens` (20000); off still compacts at the window edge; `threshold_percent` (30–95) compacts at that % of the window, set with ← → in `/config` or `/compact` |
 | `permissions` | `auto` | `auto`, `ask`, `yolo` |
 | `deny_commands` / `allow_commands` | `[]` | regexes always refused / prefixes never asked about |
 | `sandbox` | `off` | `off`, `workspace-write`, `read-only` |

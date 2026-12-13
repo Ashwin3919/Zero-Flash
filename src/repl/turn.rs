@@ -122,7 +122,7 @@ impl Repl {
         crate::tui::clear_finished(&self.agent.session.state_dir.join("running"));
         let started = std::time::Instant::now();
         let m = &self.agent.session;
-        let before = (m.n(Meta::Turn), m.n(Meta::InputTokens), m.n(Meta::OutputTokens));
+        let before = (m.n(Meta::Turn), m.n(Meta::InputTokens), m.n(Meta::OutputTokens), m.n(Meta::ToolCalls));
         let mut stopped = false;
         let (full, images) = self.prepare_message(text);
         submit(&mut self.agent, &full, &images)?;
@@ -160,10 +160,13 @@ impl Repl {
         idle(&mut self.agent);
         self.show_turn_diff();
         let m = &self.agent.session;
+        let ran = m.n(Meta::ToolCalls) > before.3 && crate::tui::active();
         let line = turn_summary(started.elapsed(), m.n(Meta::Turn).saturating_sub(before.0),
             m.n(Meta::InputTokens).saturating_sub(before.1), m.n(Meta::OutputTokens).saturating_sub(before.2),
-            &crate::session::local_stamp("%l:%M %p"), stopped);
-        crate::out!("\n{}", self.agent.ui.dim(&line));
+            &crate::session::local_stamp("%l:%M %p"), stopped, ran);
+        // with colours off (or the mono theme) dim() leaves the text as is: drop the hint's colour too
+        let painted = self.agent.ui.dim(&line);
+        crate::out!("\n{}", if painted == line { crate::tui::strip_ansi(&line) } else { painted });
         Ok(reply)
     }
 
@@ -405,9 +408,11 @@ pub(super) fn print_aside(q: &str, r: &Result<AsideAnswer, String>, theme: crate
 }
 
 /// The dim line after a reply: how long it worked, how many model calls, the tokens it used, when it ended.
-fn turn_summary(took: Duration, steps: u64, input: u64, output: u64, clock: &str, stopped: bool) -> String {
+/// `hint`: it ran commands, so say (not dimmed) that Ctrl+O shows them.
+fn turn_summary(took: Duration, steps: u64, input: u64, output: u64, clock: &str, stopped: bool, hint: bool) -> String {
     let what = if stopped { "Stopped after" } else { "Worked for" };
     let steps = match steps { 1 => "1 step".to_string(), n => format!("{n} steps") };
+    let steps = if hint { format!("{steps} \x1b[22m\x1b[36m(ctrl+o to view)\x1b[0m\x1b[2m") } else { steps };
     format!("✻ {what} {} · {steps} · ↑{} ↓{} · done {}", crate::tui::secs(took), crate::tui::human(input),
             crate::tui::human(output), clock.trim())
 }
@@ -418,9 +423,11 @@ mod tests {
 
     #[test]
     fn turn_summary_line() {
-        assert_eq!(turn_summary(Duration::from_secs(38), 5, 42_100, 1_800, " 1:24 PM", false),
+        assert_eq!(turn_summary(Duration::from_secs(38), 5, 42_100, 1_800, " 1:24 PM", false, false),
                    "✻ Worked for 38s · 5 steps · ↑42K ↓1.8K · done 1:24 PM");
-        assert_eq!(turn_summary(Duration::from_secs(125), 1, 900, 12, "11:02 AM", true),
+        assert_eq!(crate::tui::strip_ansi(&turn_summary(Duration::from_secs(38), 5, 42_100, 1_800, " 1:24 PM", false, true)),
+                   "✻ Worked for 38s · 5 steps (ctrl+o to view) · ↑42K ↓1.8K · done 1:24 PM", "the hint sits right after the steps");
+        assert_eq!(turn_summary(Duration::from_secs(125), 1, 900, 12, "11:02 AM", true, false),
                    "✻ Stopped after 2m05s · 1 step · ↑900 ↓12 · done 11:02 AM");
     }
 }

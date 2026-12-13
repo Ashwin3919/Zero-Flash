@@ -6,6 +6,7 @@ mod complete;
 mod mentions;
 mod settings;
 mod slash;
+mod steps;
 mod turn;
 mod viewer;
 
@@ -562,6 +563,7 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
                                     }
                                 }
                                 crate::tui::Input::Submit(t) => { got = Some(t); break; }
+                                crate::tui::Input::Steps => self.steps_view(),
                                 crate::tui::Input::Quit => break,
                                 _ => {}
                             },

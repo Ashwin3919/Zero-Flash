@@ -51,7 +51,7 @@ impl Agent {
             return Ok(false);
         }
         let Some(prep) = compaction::prepare(&self.items, opts.keep_recent_tokens) else { return Ok(false) };
-        let reason = if force { "overflow" } else if opts.enabled { "threshold" } else { "fallback" };
+        let reason = if force { "overflow" } else if opts.enabled || opts.threshold_percent.is_some() { "threshold" } else { "fallback" };
         self.ui.info(&format!("compacting the context ({} tokens, {reason})…", meter::commas(before)));
         let original_sha = self.session.transcript_sha();
         let mut parts = vec![];

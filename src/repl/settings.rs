@@ -21,7 +21,11 @@ enum Row {
     /// A behaviour setting: the command whose picker changes it.
     Command(&'static str),
     CacheWarning,
+    CompactAt,
 }
+
+/// The slider's stops for the compaction point: 30% to 95% of the window, then the window's edge.
+const COMPACT_STOPS: &[u64] = &[30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95];
 
 const BEHAVIOUR: &[(&str, &str)] = &[
     ("Effort", "/effort"),
@@ -43,6 +47,55 @@ fn cache_warning(cfg: &crate::config::Config) -> u64 {
 }
 
 impl Repl {
+    /// Where compaction starts, in words: "80% · ≈800K tokens", or the window's edge.
+    pub(super) fn compact_point_text(&self) -> String {
+        let s = crate::compaction::settings(&self.agent.cfg);
+        let window = self.agent.window();
+        let at = crate::compaction::threshold(window, &s);
+        match (s.threshold_percent, window, at) {
+            (Some(p), _, Some(t)) => format!("{p}% \x1b[2m· ≈{} tokens\x1b[0m", crate::tui::human(t)),
+            (None, Some(w), Some(t)) => format!("the edge \x1b[2m· {:.0}%, ≈{} tokens\x1b[0m", t as f64 / w as f64 * 100.0, crate::tui::human(t)),
+            (_, _, Some(t)) => format!("≈{} tokens", crate::tui::human(t)),
+            _ => "the edge \x1b[2m(window unknown)\x1b[0m".into(),
+        }
+    }
+
+    /// The compaction point, with ← →: a percent of the window, or the window's edge. Saved as your default and
+    /// used in this session now.
+    pub(super) fn compact_point_setting(&mut self) -> Result<()> {
+        let window = self.agent.window();
+        let edge = crate::compaction::threshold(window, &crate::compaction::Settings { threshold_percent: None, enabled: false,
+            ..crate::compaction::settings(&self.agent.cfg) });
+        let mut stops: Vec<String> = COMPACT_STOPS.iter().map(|p| match window {
+            Some(w) => format!("{p}%   ≈{} tokens", crate::tui::human(w * p / 100)),
+            None => format!("{p}%"),
+        }).collect();
+        stops.push(match (window, edge) {
+            (Some(w), Some(t)) => format!("the edge   {:.0}%, ≈{} tokens", t as f64 / w as f64 * 100.0, crate::tui::human(t)),
+            _ => "the edge of the window".into(),
+        });
+        let now = crate::compaction::settings(&self.agent.cfg).threshold_percent;
+        let at = now.and_then(|p| COMPACT_STOPS.iter().position(|s| *s >= p)).unwrap_or(COMPACT_STOPS.len());
+        let help = "lower: smaller, cheaper and faster replies, but older details become a summary sooner";
+        let Some(i) = crate::tui::slide("compact automatically at", help, &stops, at) else { return Ok(()) };
+        let pct = COMPACT_STOPS.get(i).copied();
+        let mut obj = self.agent.cfg.get("compaction").and_then(|c| c.as_object()).cloned().unwrap_or_default();
+        let mut user = crate::config::read_object(&crate::config::flash_home().join("config.json")).ok()
+            .and_then(|c| c.get("compaction").and_then(|c| c.as_object()).cloned()).unwrap_or_default();
+        for o in [&mut obj, &mut user] {
+            match pct {
+                Some(p) => o.insert("threshold_percent".into(), json!(p)),
+                None => o.remove("threshold_percent"),
+            };
+        }
+        self.agent.cfg.set("compaction", Value::Object(obj));
+        self.agent.save_config()?;
+        save_setting("compaction", Value::Object(user))?;
+        self.say(&format!("compacts at → {}", crate::tui::strip_ansi(&self.compact_point_text())));
+        crate::tui::set_stats(self.agent.tui_stats());
+        Ok(())
+    }
+
     /// The settings screen; changes are confirmed one line each, and the screen comes back until Esc.
     pub(super) fn settings(&mut self) -> Result<Flow> {
         let mut at = None;
@@ -104,6 +157,7 @@ impl Repl {
             0 => "off".to_string(),
             n => format!("on \x1b[2m(after {n} replies without a cache read)\x1b[0m"),
         };
+        rows.push((Row::CompactAt, row("Compact at", self.compact_point_text())));
         rows.push((Row::CacheWarning, row("Cache warning", cache)));
         rows
     }
@@ -153,6 +207,7 @@ impl Repl {
             Row::Command(c) => {
                 self.command(c)?;
             }
+            Row::CompactAt => self.compact_point_setting()?,
             Row::CacheWarning => {
                 let items = [("4".to_string(), "on    \x1b[2mwarn after 4 replies in a row read nothing from the cache\x1b[0m".to_string()),
                              ("3".to_string(), "on    \x1b[2mwarn after 3\x1b[0m".to_string()),
