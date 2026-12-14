@@ -40,6 +40,14 @@ nav .gh{border:1.5px solid var(--line);padding:9px 16px;font-weight:800;font-siz
 nav .gh:hover{background:var(--ink);color:var(--bg)}
 @media(max-width:760px){nav .links{display:none}}
 
+.hero,.stage,.inv,footer{position:relative;overflow:hidden;isolation:isolate}
+.hero{background:radial-gradient(55% 75% at 96% 0%,rgba(255,59,31,.20),transparent 70%),radial-gradient(40% 60% at 62% 100%,rgba(255,138,31,.16),transparent 70%),radial-gradient(30% 45% at 100% 70%,rgba(255,45,85,.12),transparent 70%),var(--bg)}
+.inv{background:radial-gradient(50% 70% at 100% 0%,rgba(255,59,31,.32),transparent 70%),radial-gradient(40% 60% at 0% 100%,rgba(255,45,85,.22),transparent 70%),var(--ink)}
+footer{background:radial-gradient(60% 90% at 100% 100%,rgba(255,59,31,.30),transparent 70%),var(--ink)}
+.star{position:absolute;z-index:-1;width:var(--s);height:var(--s);color:var(--c);pointer-events:none;animation:tw var(--d) ease-in-out var(--w) infinite}
+.star svg{display:block;width:100%;height:100%}
+@keyframes tw{0%,100%{opacity:.2;transform:scale(.55) rotate(0deg)}50%{opacity:1;transform:scale(1) rotate(25deg)}}
+@media(prefers-reduced-motion:reduce){.star{animation:none;opacity:.75}}
 .hero .wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(28px,4vw,48px)}
 .hero h1 span{display:block}
 .lede{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px;align-items:end;border-top:1.5px solid var(--line);padding-top:28px}
@@ -50,7 +58,7 @@ nav .gh:hover{background:var(--ink);color:var(--bg)}
 .btn:hover{background:var(--accent);border-color:var(--accent);color:#fff}
 @media(max-width:760px){.lede{grid-template-columns:minmax(0,1fr)}.cta{justify-content:flex-start}}
 
-.stage{background:var(--accent);padding:clamp(28px,6vw,96px) max(5vw,16px)}
+.stage{background:linear-gradient(120deg,#ff2d55 0%,#ff3b1f 42%,#ff8a1f 100%);padding:clamp(28px,6vw,96px) max(5vw,16px)}
 .term{max-width:1040px;margin:0 auto;background:var(--term);color:var(--termink);border-radius:10px;box-shadow:0 30px 60px -20px rgba(0,0,0,.45),0 0 0 1px rgba(0,0,0,.4);overflow:hidden}
 .bar{display:flex;align-items:center;gap:8px;padding:12px 16px;background:#1c1c1c;border-bottom:1px solid #000}
 .bar i{width:12px;height:12px;border-radius:50%;background:#3a3a3a}
@@ -111,7 +119,7 @@ ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-heigh
 .bars{display:grid;gap:8px}
 .bars div{display:grid;grid-template-columns:110px minmax(0,1fr) 120px;align-items:center;gap:12px;font-size:15px}
 .bars i{display:block;height:22px;background:var(--mute)}
-.bars .f i{background:var(--accent)}
+.bars .f i{background:linear-gradient(90deg,#ff2d55,#ff3b1f 55%,#ff8a1f)}
 .bars .f{font-weight:800}
 .bars em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
 .small{margin-top:28px;color:var(--mute);font-size:14px;max-width:60em}
@@ -135,9 +143,12 @@ ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-heigh
 @media(max-width:760px){.docs{grid-template-columns:minmax(0,1fr)}.docs a+a{padding-left:0;border-left:0}}
 
 footer{background:var(--ink);color:var(--bg);padding:clamp(40px,6vw,80px) max(5vw,16px) 32px}
-footer .big{font-weight:900;font-stretch:125%;text-transform:uppercase;font-size:clamp(64px,16vw,230px);line-height:.85;letter-spacing:-.02em}
+footer .big{background:linear-gradient(100deg,var(--bg) 0%,var(--bg) 45%,#ff8a1f 75%,#ff2d55 100%);-webkit-background-clip:text;background-clip:text;color:transparent;padding-bottom:.04em;font-weight:900;font-stretch:125%;text-transform:uppercase;font-size:clamp(64px,16vw,230px);line-height:.85;letter-spacing:-.02em}
 footer .wrap>div:last-child{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:32px;padding-top:20px;border-top:1.5px solid var(--bg);font-size:14px}
 footer a{text-underline-offset:4px}
+footer .by{margin-top:18px;font-weight:900;font-stretch:112%;text-transform:uppercase;font-size:clamp(22px,3vw,40px);line-height:1.05}
+footer .by a{text-decoration:none}
+footer .by a:hover{color:#ff8a1f}
 :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
@@ -324,6 +335,7 @@ flash doctor</pre>
 <footer>
   <div class="wrap">
     <div class="big">Flash</div>
+    <div class="by">Made by <a href="https://github.com/Ashwin3919">Ashwin Shirke</a></div>
     <div>
       <span>Version 0.1.0, early. MIT license. A Rust port of <a href="https://github.com/microsoft/FreeHand">Freehand</a>.</span>
       <span><a href="https://github.com/Ashwin3919/Zero-Flash">GitHub</a> · <a href="https://github.com/Ashwin3919/Zero-Flash/issues">Issues</a></span>
@@ -368,6 +380,22 @@ flash doctor</pre>
   const rows = list => list.map(([c, d]) => `<tr><td>${esc(c)}</td><td>${esc(d)}</td></tr>`).join('');
   document.getElementById('shell').innerHTML = rows(shell);
   document.getElementById('chat').innerHTML = rows(chat);
+
+  // a few sparkles per band: [left %, top %, size px, colour, seconds, delay]
+  const warm = '#ff3b1f', pink = '#ff2d55', sun = '#ff8a1f', white = '#ffffff';
+  const sky = {
+    '.hero': [[86, 12, 48, warm, 3.2, 0], [74, 34, 22, sun, 2.6, .8], [94, 44, 28, pink, 3.8, 1.6], [62, 9, 16, sun, 2.9, 2.1], [80, 62, 18, warm, 3.4, .4], [52, 80, 12, pink, 2.4, 1.2]],
+    '.stage': [[4, 12, 22, white, 3, .5], [95, 20, 16, white, 2.6, 1.4], [92, 82, 26, white, 3.6, 0], [6, 76, 12, white, 2.8, 2]],
+    '.inv': [[92, 10, 34, sun, 3.4, .3], [80, 24, 16, white, 2.7, 1.5], [4, 88, 24, pink, 3.1, .9]],
+    'footer': [[90, 16, 40, sun, 3.3, .6], [76, 38, 18, white, 2.5, 1.8], [96, 60, 24, pink, 3.7, 1.1]]
+  };
+  const shape = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 0C12.9 7.1 16.9 11.1 24 12C16.9 12.9 12.9 16.9 12 24C11.1 16.9 7.1 12.9 0 12C7.1 11.1 11.1 7.1 12 0Z"/></svg>';
+  for (const [sel, stars] of Object.entries(sky)) {
+    const band = document.querySelector(sel);
+    if (!band) continue;
+    band.insertAdjacentHTML('afterbegin', stars.map(([x, y, sz, c, d, w]) =>
+      `<span class="star" style="left:${x}%;top:${y}%;--s:${sz}px;--c:${c};--d:${d}s;--w:${w}s">${shape}</span>`).join(''));
+  }
 
   const btn = document.getElementById('copy-install');
   btn.addEventListener('click', async () => {
