@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flash coding agent</title>
+<meta name="claude:search" content="The website of flash, a small and fast coding agent for the terminal written in Rust. It explains what flash does, how to install it and start a first session, its safety features and measured results, with a command overview. Minimal black and white design with big bold capital headlines and an illustrated terminal session, like a clean product landing page.">
+<meta name="description" content="flash: bash is all it needs. A small, fast coding agent written in Rust. One tool, a short prompt, 5 ms startup.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400;62..125,500;62..125,800;62..125,900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e0e0e);--ink:light-dark(#0c0c0c,#f2f2f0);--mute:light-dark(#5c5c5c,#a3a3a0);
+--line:light-dark(#0c0c0c,#f2f2f0);--soft:light-dark(#f1f0ed,#1a1a19);--accent:#ff3b1f;
+--term:#111111;--termink:#e9e9e6;--termdim:#8a8a86}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.6 Archivo,system-ui,sans-serif;font-stretch:100%;overflow-x:clip}
+a{color:inherit}
+code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace}
+code{font-size:.9em;overflow-wrap:anywhere}
+pre{overflow-x:auto;margin:0}
+h1,h2,h3{font-weight:900;font-stretch:112%;text-transform:uppercase;line-height:1.02;margin:0;letter-spacing:-.01em}
+h1{font-size:clamp(44px,8.4vw,120px)}
+h2{font-size:clamp(34px,5vw,64px)}
+h3{font-size:clamp(19px,1.7vw,22px);font-stretch:100%;letter-spacing:0}
+p{margin:0}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(56px,8vw,120px);padding-inline:max(5vw,16px)}
+
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:0 max(5vw,16px)}
+nav .wrap{display:flex;align-items:center;gap:28px;height:64px}
+nav .logo{font-weight:900;font-stretch:125%;font-size:22px;text-transform:uppercase;text-decoration:none;margin-right:auto}
+nav .links{display:flex;gap:24px;overflow-x:auto}
+nav .links a{text-decoration:none;font-weight:500;font-size:15px;white-space:nowrap;padding:10px 0}
+nav .links a:hover{text-decoration:underline;text-underline-offset:6px}
+nav .gh{border:1.5px solid var(--line);padding:9px 16px;font-weight:800;font-size:14px;text-decoration:none;text-transform:uppercase;white-space:nowrap}
+nav .gh:hover{background:var(--ink);color:var(--bg)}
+@media(max-width:760px){nav .links{display:none}}
+
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(28px,4vw,48px)}
+.hero h1 span{display:block}
+.lede{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px;align-items:end;border-top:1.5px solid var(--line);padding-top:28px}
+.lede p{font-size:clamp(18px,1.6vw,21px);max-width:34em}
+.cta{display:flex;gap:12px;flex-wrap:wrap;justify-content:flex-end}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;font-weight:800;font-size:15px;text-transform:uppercase;text-decoration:none;border:1.5px solid var(--line)}
+.btn.solid{background:var(--ink);color:var(--bg)}
+.btn:hover{background:var(--accent);border-color:var(--accent);color:#fff}
+@media(max-width:760px){.lede{grid-template-columns:minmax(0,1fr)}.cta{justify-content:flex-start}}
+
+.stage{background:var(--accent);padding:clamp(28px,6vw,96px) max(5vw,16px)}
+.term{max-width:1040px;margin:0 auto;background:var(--term);color:var(--termink);border-radius:10px;box-shadow:0 30px 60px -20px rgba(0,0,0,.45),0 0 0 1px rgba(0,0,0,.4);overflow:hidden}
+.bar{display:flex;align-items:center;gap:8px;padding:12px 16px;background:#1c1c1c;border-bottom:1px solid #000}
+.bar i{width:12px;height:12px;border-radius:50%;background:#3a3a3a}
+.bar b{margin-left:10px;font:500 13px "JetBrains Mono",monospace;color:var(--termdim)}
+.term pre{padding:clamp(16px,2.4vw,28px);font-size:clamp(12.5px,1.25vw,15px);line-height:1.7}
+.t-d{color:var(--termdim)}.t-a{color:#ff7a5c;font-weight:600}.t-g{color:#7bd88f}.t-r{color:#ff6b6b}.t-u{color:#fff;font-weight:600}
+.cap{max-width:1040px;margin:14px auto 0;color:#fff;font-size:14px;opacity:.9}
+
+.facts{border-bottom:1.5px solid var(--line)}
+.facts .wrap{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.fact{padding:clamp(24px,3vw,40px) 20px;border-left:1.5px solid var(--line)}
+.fact:first-child{border-left:0;padding-left:0}
+.fact strong{display:block;white-space:nowrap;font-weight:900;font-stretch:112%;font-size:clamp(30px,3.8vw,54px);line-height:1;text-transform:uppercase}
+.fact span{display:block;margin-top:10px;color:var(--mute);font-size:15px}
+@media(max-width:760px){.facts .wrap{grid-template-columns:repeat(2,minmax(0,1fr))}.fact:nth-child(3){border-left:0;padding-left:0}.fact:nth-child(n+3){border-top:1.5px solid var(--line)}}
+
+.head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;align-items:end;margin-bottom:clamp(32px,5vw,64px)}
+.head p{color:var(--mute);font-size:18px;max-width:30em}
+@media(max-width:760px){.head{grid-template-columns:minmax(0,1fr)}}
+
+.install{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:clamp(24px,4vw,56px)}
+.code{background:var(--term);color:var(--termink);position:relative}
+.code pre{padding:28px 24px;font-size:15px;line-height:1.8}
+.copy{position:absolute;top:10px;right:10px;min-height:36px;padding:0 14px;background:transparent;color:var(--termink);border:1px solid #555;font:700 12px Archivo,sans-serif;text-transform:uppercase;cursor:pointer}
+.copy:hover,.copy:focus-visible{border-color:#fff;outline:none}
+ol.steps{list-style:none;margin:0;padding:0;counter-reset:s}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:14px 0;border-top:1px solid var(--line)}
+ol.steps li:last-child{border-bottom:1px solid var(--line)}
+ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-height:1.3}
+.note{margin-top:18px;color:var(--mute);font-size:15px}
+@media(max-width:860px){.install{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.code pre{padding-top:56px}}
+
+.inv{background:var(--ink);color:var(--bg)}
+.inv .head p{color:color-mix(in srgb,var(--bg) 70%,var(--ink))}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1.5px solid var(--bg)}
+.card{padding:32px 28px 36px 0;border-bottom:1.5px solid var(--bg)}
+.card:not(:nth-child(3n+1)){padding-left:28px;border-left:1.5px solid var(--bg)}
+.card h3{margin-bottom:14px}
+.card p{font-size:16px;opacity:.86}
+.card code{color:#ff8a70}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.card:not(:nth-child(3n+1)){padding-left:0;border-left:0}.card:nth-child(2n){padding-left:24px;border-left:1.5px solid var(--bg)}}
+@media(max-width:600px){.grid{grid-template-columns:minmax(0,1fr)}.card:nth-child(2n){padding-left:0;border-left:0}}
+
+.safety{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(20px,3vw,40px)}
+.safety div{border-top:4px solid var(--ink);padding-top:20px}
+.safety h3{margin-bottom:12px}
+.safety p{color:var(--mute);font-size:16px}
+.modes{display:flex;gap:8px;margin:0 0 14px;flex-wrap:wrap}
+.modes span{border:1.5px solid var(--line);padding:4px 10px;font:600 13px "JetBrains Mono",monospace}
+.modes span:first-child{background:var(--ink);color:var(--bg)}
+@media(max-width:800px){.safety{grid-template-columns:minmax(0,1fr)}}
+
+.measure{background:var(--soft)}
+.rows{display:grid;gap:28px}
+.row{display:grid;grid-template-columns:180px minmax(0,1fr);gap:24px;align-items:center}
+.row>b{font-weight:800;text-transform:uppercase;font-size:15px}
+.bars{display:grid;gap:8px}
+.bars div{display:grid;grid-template-columns:110px minmax(0,1fr) 120px;align-items:center;gap:12px;font-size:15px}
+.bars i{display:block;height:22px;background:var(--mute)}
+.bars .f i{background:var(--accent)}
+.bars .f{font-weight:800}
+.bars em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+.small{margin-top:28px;color:var(--mute);font-size:14px;max-width:60em}
+@media(max-width:700px){.row{grid-template-columns:minmax(0,1fr);gap:10px}.bars div{grid-template-columns:90px minmax(0,1fr) 92px}}
+
+.cmds{width:100%;border-collapse:collapse;font-size:16px}
+.cmds td{padding:14px 0;border-top:1px solid var(--line);vertical-align:top}
+.cmds tr:last-child td{border-bottom:1px solid var(--line)}
+.cmds td:first-child{width:34%;padding-right:20px;font:600 15px "JetBrains Mono",monospace}
+.cmds td:last-child{color:var(--mute)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,64px)}
+.cols h3{margin-bottom:14px}
+@media(max-width:860px){.cols{grid-template-columns:minmax(0,1fr)}}
+
+.docs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1.5px solid var(--line)}
+.docs a{display:block;padding:28px 24px 32px 0;text-decoration:none;border-bottom:1.5px solid var(--line)}
+.docs a+a{padding-left:24px;border-left:1.5px solid var(--line)}
+.docs a b{display:block;font-weight:900;font-stretch:112%;text-transform:uppercase;font-size:clamp(24px,2.6vw,34px);line-height:1.05;margin-bottom:10px}
+.docs a span{color:var(--mute);font-size:16px}
+.docs a:hover b{color:var(--accent)}
+@media(max-width:760px){.docs{grid-template-columns:minmax(0,1fr)}.docs a+a{padding-left:0;border-left:0}}
+
+footer{background:var(--ink);color:var(--bg);padding:clamp(40px,6vw,80px) max(5vw,16px) 32px}
+footer .big{font-weight:900;font-stretch:125%;text-transform:uppercase;font-size:clamp(64px,16vw,230px);line-height:.85;letter-spacing:-.02em}
+footer .wrap>div:last-child{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:32px;padding-top:20px;border-top:1.5px solid var(--bg);font-size:14px}
+footer a{text-underline-offset:4px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="logo" href="#top">Flash</a>
+    <div class="links">
+      <a href="#install">Install</a>
+      <a href="#features">Features</a>
+      <a href="#safety">Safety</a>
+      <a href="#measured">Measured</a>
+      <a href="#commands">Commands</a>
+    </div>
+    <a class="gh" href="https://github.com/Ashwin3919/Zero-Flash">GitHub</a>
+  </div>
+</nav>
+
+<header class="band hero" id="top">
+  <div class="wrap">
+    <h1><span>Bash is all</span><span>it needs.</span></h1>
+    <div class="lede">
+      <p>flash is a coding agent that gives the model one tool, <code>bash</code>, a short prompt, and a transcript it can edit to manage its own context. Everything else is up to the model. One Rust binary that starts in 5&nbsp;ms.</p>
+      <div class="cta">
+        <a class="btn solid" href="#install">Install</a>
+        <a class="btn" href="https://github.com/Ashwin3919/Zero-Flash">Source</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="stage" aria-label="An example session">
+  <div class="term">
+    <div class="bar"><i></i><i></i><i></i><b>flash — ~/code/parser</b></div>
+<pre><span class="t-a">flash</span> 0.1.0 <span class="t-d">· claude-opus-5 · ~/code/parser</span>
+<span class="t-u">› the range test fails since yesterday, fix it</span>
+
+<span class="t-a">●</span> Run the tests
+  <span class="t-d">$</span> cargo test
+  <span class="t-d">└</span> exit 101, 4.2s <span class="t-r">· 1 failed: parse_range_inclusive</span>
+<span class="t-a">●</span> Find the change that broke it
+  <span class="t-d">$</span> git log -p -1 -- src/range.rs
+  <span class="t-d">└</span> exit 0, 0.1s
+<span class="t-a">●</span> Fix the off-by-one in parse_range
+  <span class="t-d">$</span> sed -i '' 's/start..end/start..=end/' src/range.rs
+  <span class="t-d">└</span> exit 0, 0.0s
+<span class="t-a">●</span> Run the tests again
+  <span class="t-d">$</span> cargo test
+  <span class="t-d">└</span> exit 0, 3.9s <span class="t-g">· 42 passed</span>
+
+The range was made exclusive in yesterday's commit, so the last
+value was dropped. It is inclusive again and all 42 tests pass.
+
+<span class="t-d">auto · context 3% · in 18,204 (cached 12,880) out 1,146 · 0.3 min</span></pre>
+  </div>
+  <p class="cap">An example session, drawn for this page.</p>
+</section>
+
+<section class="facts band" style="padding-block:0" aria-label="In numbers">
+  <div class="wrap">
+    <div class="fact"><strong>5 ms</strong><span>to start</span></div>
+    <div class="fact"><strong>~10 MB</strong><span>of memory per agent</span></div>
+    <div class="fact"><strong>1 tool</strong><span>bash, and nothing else</span></div>
+    <div class="fact"><strong>MIT</strong><span>open source, written in Rust</span></div>
+  </div>
+</section>
+
+<section class="band" id="install">
+  <div class="wrap">
+    <div class="head">
+      <h2>Install</h2>
+      <p>You need Rust (<code>cargo</code>). Runs on macOS and Linux.</p>
+    </div>
+    <div class="install">
+      <div>
+        <div class="code">
+          <button class="copy" id="copy-install" type="button">Copy</button>
+<pre id="install-code">git clone https://github.com/Ashwin3919/Zero-Flash.git
+cd Zero-Flash
+cargo install --path .
+flash doctor</pre>
+        </div>
+        <p class="note">Then run <code>flash</code> in any project folder. <code>flash check</code> sends one live request to confirm it works.</p>
+      </div>
+      <div>
+        <h3 style="margin-bottom:16px">First run, about a minute</h3>
+        <ol class="steps">
+          <li><span>Pick the service: Anthropic, OpenRouter, OpenAI, Ollama, or any OpenAI-compatible endpoint.</span></li>
+          <li><span>Paste your API key. It is saved readable only by you.</span></li>
+          <li><span>Choose your main model from what the service offers.</span></li>
+          <li><span>Add a backup model for when the main one is down.</span></li>
+          <li><span>Add a cheap model for chores: summaries, commit messages, helpers.</span></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band inv" id="features">
+  <div class="wrap">
+    <div class="head">
+      <h2>What only flash does</h2>
+      <p>A small core, and a few ideas that make day-to-day work calmer.</p>
+    </div>
+    <div class="grid">
+      <div class="card"><h3>Changes its own settings</h3><p>Say “use the cheaper model” or “think harder from now on” and flash sets it. Anything that limits what it may do still needs your yes.</p></div>
+      <div class="card"><h3>Your system prompt</h3><p>Edit the prompt for one folder or for all of them. <code>/restart</code> loads it without losing the conversation. A prompt is only used once you approve its exact text.</p></div>
+      <div class="card"><h3>A judge for small questions</h3><p>Low-risk approvals, like deleting build output, go to your cheap model first. <code>sudo</code>, pushes and deletes outside the folder always ask you.</p></div>
+      <div class="card"><h3>Helpers in the background</h3><p><code>/subtask</code> starts a helper agent while you keep chatting. Watch it, message it, and its answer comes back to you.</p></div>
+      <div class="card"><h3>Tokens you can see</h3><p><code>/status</code> charts every message: new input, cached input, output and context. Long sessions group into five; zoom in with Enter.</p></div>
+      <div class="card"><h3>Report from the chat</h3><p><code>/issue</code> and <code>/feedback</code> draft a GitHub issue for you to check. Links, paths and keys are taken out before anything is sent.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="safety">
+  <div class="wrap">
+    <div class="head">
+      <h2>Safe by default</h2>
+      <p>flash runs real commands with your permissions, so it is careful about which ones.</p>
+    </div>
+    <div class="safety">
+      <div>
+        <h3>Permissions</h3>
+        <div class="modes"><span>auto</span><span>ask</span><span>yolo</span></div>
+        <p><code>auto</code> asks before risky commands such as <code>rm</code>, <code>git push</code> or <code>sudo</code>. <code>ask</code> asks before anything that is not read-only. <code>yolo</code> never asks.</p>
+      </div>
+      <div>
+        <h3>Sandbox</h3>
+        <div class="modes"><span>workspace-write</span><span>read-only</span></div>
+        <p>Limit writes to the working folder, or block them. Seatbelt on macOS, bubblewrap on Linux. Off by default.</p>
+      </div>
+      <div>
+        <h3>Undo</h3>
+        <div class="modes"><span>/undo</span><span>/rewind</span></div>
+        <p>Before each message flash snapshots the folder into a private git repository. Your own repository is never touched.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band measure" id="measured">
+  <div class="wrap">
+    <div class="head">
+      <h2>Measured, not claimed</h2>
+      <p>The same model, repository and task in flash and in Claude Code: three questions and one small feature with tests. Both got every answer and hidden test right.</p>
+    </div>
+    <div class="rows" id="bars"></div>
+    <p class="small">One run per harness, December 2026, flash 0.1.0, medium effort. flash's tokens are priced at the rates Claude Code reported. Fewer is better on every row. The full method and a harder second round are in <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/COMPARISON.md">the comparison</a>.</p>
+  </div>
+</section>
+
+<section class="band" id="commands">
+  <div class="wrap">
+    <div class="head">
+      <h2>Commands</h2>
+      <p>Type <code>/help</code> in a chat for all of them. These are the ones you will use most.</p>
+    </div>
+    <div class="cols">
+      <div>
+        <h3>From the shell</h3>
+        <table class="cmds"><tbody id="shell"></tbody></table>
+      </div>
+      <div>
+        <h3>In a chat</h3>
+        <table class="cmds"><tbody id="chat"></tbody></table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" style="padding-top:0" aria-label="Documentation">
+  <div class="wrap">
+    <div class="docs">
+      <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/REFERENCE.md"><b>Reference</b><span>Every command, setting, and how to add skills, MCP servers and hooks.</span></a>
+      <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/ARCHITECTURE.md"><b>Architecture</b><span>How flash works inside, for people changing the code.</span></a>
+      <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/COMPARISON.md"><b>Comparison</b><span>Speed, tokens, cost and quality next to Claude Code.</span></a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="big">Flash</div>
+    <div>
+      <span>Version 0.1.0, early. MIT license. A Rust port of <a href="https://github.com/microsoft/FreeHand">Freehand</a>.</span>
+      <span><a href="https://github.com/Ashwin3919/Zero-Flash">GitHub</a> · <a href="https://github.com/Ashwin3919/Zero-Flash/issues">Issues</a></span>
+    </div>
+  </div>
+</footer>
+
+<script>
+{
+  const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const bars = [
+    ['Wall time', 89, 232, '89 s', '232 s'],
+    ['Turns', 17, 28, '17', '28'],
+    ['Input tokens', 90, 695, '90k', '695k'],
+    ['Output tokens', 9.2, 10.7, '9.2k', '10.7k'],
+    ['Cost', 0.44, 1.29, '$0.32–0.44', '$1.29']
+  ];
+  document.getElementById('bars').innerHTML = bars.map(([name, f, c, fl, cl]) => {
+    const max = Math.max(f, c);
+    return `<div class="row"><b>${esc(name)}</b><div class="bars">
+      <div class="f"><span>flash</span><i style="width:${(f / max * 100).toFixed(1)}%"></i><em>${esc(fl)}</em></div>
+      <div><span>Claude Code</span><i style="width:${(c / max * 100).toFixed(1)}%"></i><em>${esc(cl)}</em></div>
+    </div></div>`;
+  }).join('');
+
+  const shell = [
+    ['flash', 'chat in the current folder'],
+    ['flash "fix the test"', 'chat, starting with that message'],
+    ['flash -p "…"', 'run once, print the answer, exit'],
+    ['flash -c', 'continue the last session here'],
+    ['flash web', 'the chat in your browser'],
+    ['flash stats', 'token use and cost over time']
+  ];
+  const chat = [
+    ['/plan TASK', 'look around read-only and propose steps first'],
+    ['/diff · /undo', 'see or revert changes since your last message'],
+    ['/subtask TASK', 'a helper works in the background'],
+    ['/model · /effort', 'switch the model or how hard it thinks'],
+    ['/permissions', 'auto, ask or yolo'],
+    ['/status', 'context, tokens, cost and the chart']
+  ];
+  const rows = list => list.map(([c, d]) => `<tr><td>${esc(c)}</td><td>${esc(d)}</td></tr>`).join('');
+  document.getElementById('shell').innerHTML = rows(shell);
+  document.getElementById('chat').innerHTML = rows(chat);
+
+  const btn = document.getElementById('copy-install');
+  btn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(document.getElementById('install-code').textContent);
+      btn.textContent = 'Copied';
+    } catch (e) {
+      btn.textContent = 'Select and copy';
+    }
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
+  });
+}
+</script>
+</body>
+</html>
