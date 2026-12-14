@@ -123,6 +123,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("Setup", "/sandbox", "run bash in a sandbox: off | workspace-write | read-only, with or without network", sandbox).args(&["off", "workspace-write", "read-only"]).pick(pick_sandbox),
     cmd("Setup", "/mcp", "your MCP servers: pick one to see its tools", mcp),
     cmd("Setup", "/hooks", "your hooks: pick one to see what it runs", hooks),
+    cmd("Setup", "/issue", "report a bug in flash: the cheap model drafts a GitHub issue, you check it before it is sent", issue),
+    cmd("Setup", "/feedback", "send an idea or feedback about flash as a GitHub issue, checked by you first", feedback),
     cmd("Setup", "/doctor", "check the setup; pick a failed check to see how to fix it", doctor),
     cmd("Setup", "/skills", "the skills a new session here is told about; pick one for its details", skills),
     cmd("Setup", "/theme", "dark, light or mono colours", theme).args(&["dark", "light", "mono"]).pick(pick_theme),
@@ -702,6 +704,109 @@ fn open_helper(r: &Repl, dir: &str) {
         view_session(Path::new(dir), None);
     } else {
         r.say(&format!("open it in the interface, or continue it as a chat: /resume {}", file_name(Path::new(dir))));
+    }
+}
+
+// ---- Reports ---------------------------------------------------------------------------------------------------- //
+
+fn issue(r: &mut Repl, arg: &str) -> Result<Flow> {
+    file_report(r, arg, crate::report::Kind::Bug)
+}
+
+fn feedback(r: &mut Repl, arg: &str) -> Result<Flow> {
+    file_report(r, arg, crate::report::Kind::Idea)
+}
+
+/// /issue and /feedback (src/report.rs): draft with the chore model, clean, show, then send, edit or cancel.
+fn file_report(r: &mut Repl, arg: &str, kind: crate::report::Kind) -> Result<Flow> {
+    use crate::report::{self, Kind};
+    let note = match arg.trim() {
+        "" => {
+            let (q, help) = match kind {
+                Kind::Bug => ("what went wrong?", "a sentence or two: what you did and what happened"),
+                Kind::Idea => ("what is your idea or feedback?", "a sentence or two"),
+            };
+            match ask_text(q, help, "") {
+                Some(t) => t,
+                None => return Ok(Continue),
+            }
+        }
+        a => a.to_string(),
+    };
+    let repo = report::repo(&r.agent.cfg);
+    let private = report::private_words(&r.agent.cfg);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let clean = |t: &str| report::clean(t, &home, &private);
+    let error = if kind == Kind::Bug { r.last_error.clone() } else { None };
+    // the draft is written from cleaned text, so nothing private reaches even the model's answer
+    let (note_c, error_c) = (clean(&note), error.as_deref().map(clean));
+    r.say("drafting the report with the chore model…");
+    if crate::tui::active() {
+        crate::tui::set_working(true);
+    }
+    let answer = r.agent.chore_text(report::PROMPT, &report::request(kind, &note_c, error_c.as_deref()), "report");
+    if crate::tui::active() {
+        crate::tui::set_working(false);
+        crate::tui::set_stats(r.agent.tui_stats());
+    }
+    let (title, body) = match answer {
+        Ok(a) => report::parse_draft(&a, &note_c),
+        Err(e) => {
+            r.say(&format!("the chore model could not draft it ({}); using your words as they are", e.lines().next().unwrap_or("")));
+            report::parse_draft("", &note_c)
+        }
+    };
+    let env = report::environment(&r.agent.cfg.model());
+    let mut title = clean(&title);
+    let mut body = clean(&report::compose(&body, error_c.as_deref(), &env));
+    let label = kind.label();
+    loop {
+        crate::out!("{}", r.agent.ui.accent(&format!("new issue → {repo} · public · label {label}")));
+        crate::out!("  {}", r.agent.ui.paint("1", "1", &title));
+        for l in body.lines() {
+            crate::out!("  {l}");
+        }
+        match r.choice("Send this issue? Anyone can read it.", &[('y', "send"), ('e', "edit it"), ('n', "cancel")]) {
+            'y' => {
+                if let Some(w) = report::leak(&format!("{title}\n{body}"), &private) {
+                    r.say(&format!("not sent: the report still contains \"{w}\", which may not leave this computer; edit it out"));
+                    continue;
+                }
+                if report::gh_ready() {
+                    match report::file_with_gh(&repo, &title, &body, label) {
+                        Ok(url) => {
+                            r.say(&format!("filed: {url}"));
+                            return Ok(Continue);
+                        }
+                        Err(e) => r.say(&format!("{e}; opening the browser instead")),
+                    }
+                }
+                let url = report::new_issue_url(&repo, &title, &body, label);
+                if report::open_in_browser(&url) {
+                    r.say("opened GitHub's new-issue page with the report filled in: check it and press Submit there");
+                } else {
+                    r.say(&format!("open this link to file it: {url}"));
+                }
+                return Ok(Continue);
+            }
+            'e' => {
+                let file = r.agent.session.state_dir.join("ISSUE.md");
+                std::fs::write(&file, format!("{title}\n\n{body}\n"))?;
+                r.edit_file(&file)?;
+                let edited = std::fs::read_to_string(&file).unwrap_or_default();
+                let (t, b) = edited.trim().split_once('\n').unwrap_or((edited.trim(), ""));
+                if t.trim().is_empty() {
+                    r.say("the title is empty; nothing sent");
+                    return Ok(Continue);
+                }
+                title = clean(t.trim());
+                body = clean(b.trim());
+            }
+            _ => {
+                r.say("not sent");
+                return Ok(Continue);
+            }
+        }
     }
 }
 

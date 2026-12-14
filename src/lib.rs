@@ -26,6 +26,7 @@ pub mod permissions;
 pub mod prompts;
 pub mod provider;
 pub mod render;
+pub mod report;
 pub mod repl;
 pub mod retry;
 pub mod sandbox;

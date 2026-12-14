@@ -215,6 +215,26 @@ Check your provider's prompt caching. (\"cache_warning\": false in ~/.flash/conf
     }
 }
 
+impl Agent {
+    /// One short request outside the conversation to the chore model (else the main one), as the judge makes:
+    /// /issue drafts its report with it. Counted in the session's usage under `purpose`.
+    pub fn chore_text(&mut self, system: &str, text: &str, purpose: &str) -> Result<String, String> {
+        let mut cfg = crate::judge::judge_cfg(&self.cfg);
+        cfg.set("max_output_tokens", serde_json::json!(1500));
+        let items = vec![self.provider.user(text)];
+        match self.call_once(&cfg, system, Some(&items), &[], purpose) {
+            Ok((r, lat)) => {
+                self.account(&r, lat, purpose, &cfg);
+                let (_, _, answer) = self.provider.digest(&r, false);
+                let _ = self.session.save_meta();
+                Ok(answer)
+            }
+            Err(Fail::Cancelled) => Err("stopped".into()),
+            Err(Fail::Model(e)) => Err(e.text()),
+        }
+    }
+}
+
 /// Failures a different model may not have: no answer, timeouts, overload, rate limits, server errors, an unknown
 /// model, an error inside the stream. Not: a bad key or a request the service rejects as such (those would fail
 /// the backup too, or are repaired by the turn).
