@@ -12,8 +12,8 @@
 <style>
 :root{color-scheme:light dark;
 --bg:light-dark(#ffffff,#0e0e0e);--ink:light-dark(#0c0c0c,#f2f2f0);--mute:light-dark(#5c5c5c,#a3a3a0);
---line:light-dark(#0c0c0c,#f2f2f0);--soft:light-dark(#f1f0ed,#1a1a19);--accent:#ff3b1f;
---term:#111111;--termink:#e9e9e6;--termdim:#8a8a86}
+--line:light-dark(#0c0c0c,#f2f2f0);--soft:light-dark(#f1f0ed,#1a1a19);--accent:#468cff;
+--term:#0d1117;--termink:#e9e9e6;--termdim:#8a8a86}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:smooth;scroll-padding-top:72px}
@@ -29,9 +29,9 @@ h3{font-size:clamp(19px,1.7vw,22px);font-stretch:100%;letter-spacing:0}
 p{margin:0}
 .wrap{max-width:1240px;margin:0 auto}
 .band{position:relative;isolation:isolate;overflow:hidden;padding-block:clamp(56px,8vw,120px);padding-inline:max(5vw,16px)}
-.grad{background:linear-gradient(100deg,#ff2d55,#ff3b1f 50%,#ff8a1f);-webkit-background-clip:text;background-clip:text;color:transparent}
+.grad{background:linear-gradient(100deg,#50dcff,#468cff 50%,#966eff);-webkit-background-clip:text;background-clip:text;color:transparent}
 
-nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:3px solid;border-image:linear-gradient(90deg,#ff2d55,#ff3b1f 50%,#ff8a1f) 1;padding:0 max(5vw,16px)}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:3px solid;border-image:linear-gradient(90deg,#50dcff,#468cff 50%,#966eff) 1;padding:0 max(5vw,16px)}
 nav .wrap{display:flex;align-items:center;gap:28px;height:64px}
 nav .logo{font-weight:900;font-stretch:125%;font-size:22px;text-transform:uppercase;text-decoration:none;margin-right:auto}
 nav .links{display:flex;gap:24px;overflow-x:auto}
@@ -42,9 +42,9 @@ nav .gh:hover{background:var(--ink);color:var(--bg)}
 @media(max-width:760px){nav .links{display:none}}
 
 .hero,.stage,.inv,footer{position:relative;overflow:hidden;isolation:isolate}
-.hero{background:radial-gradient(55% 80% at 98% 0%,rgba(255,59,31,.32),transparent 70%),radial-gradient(42% 65% at 60% 105%,rgba(255,138,31,.26),transparent 70%),radial-gradient(32% 50% at 100% 75%,rgba(255,45,85,.22),transparent 70%),radial-gradient(25% 40% at 0% 0%,rgba(255,138,31,.12),transparent 70%),var(--bg)}
-.inv{background:radial-gradient(50% 70% at 100% 0%,rgba(255,59,31,.32),transparent 70%),radial-gradient(40% 60% at 0% 100%,rgba(255,45,85,.22),transparent 70%),var(--ink)}
-footer{background:radial-gradient(60% 90% at 100% 100%,rgba(255,59,31,.30),transparent 70%),var(--ink)}
+.hero{background:radial-gradient(55% 80% at 98% 0%,rgba(70,140,255,.32),transparent 70%),radial-gradient(42% 65% at 60% 105%,rgba(150,110,255,.26),transparent 70%),radial-gradient(32% 50% at 100% 75%,rgba(80,220,255,.22),transparent 70%),radial-gradient(25% 40% at 0% 0%,rgba(150,110,255,.12),transparent 70%),var(--bg)}
+.inv{background:radial-gradient(50% 70% at 100% 0%,rgba(70,140,255,.32),transparent 70%),radial-gradient(40% 60% at 0% 100%,rgba(80,220,255,.22),transparent 70%),var(--ink)}
+footer{background:radial-gradient(60% 90% at 100% 100%,rgba(70,140,255,.30),transparent 70%),var(--ink)}
 .star{position:absolute;z-index:-1;width:var(--s);height:var(--s);color:var(--c);pointer-events:none;animation:tw var(--d) ease-in-out var(--w) infinite}
 .star svg{display:block;width:100%;height:100%}
 @keyframes tw{0%,100%{opacity:.2;transform:scale(.55) rotate(0deg)}50%{opacity:1;transform:scale(1) rotate(25deg)}}
@@ -56,23 +56,25 @@ footer{background:radial-gradient(60% 90% at 100% 100%,rgba(255,59,31,.30),trans
 .cta{display:flex;gap:12px;flex-wrap:wrap;justify-content:flex-end}
 .btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;font-weight:800;font-size:15px;text-transform:uppercase;text-decoration:none;border:1.5px solid var(--line)}
 .btn.solid{background:var(--ink);color:var(--bg)}
-.btn:hover{background:linear-gradient(100deg,#ff2d55,#ff3b1f 50%,#ff8a1f);border-color:#ff3b1f;color:#fff}
+.btn:hover{background:linear-gradient(100deg,#50dcff,#468cff 50%,#966eff);border-color:#468cff;color:#fff}
 @media(max-width:760px){.lede{grid-template-columns:minmax(0,1fr)}.cta{justify-content:flex-start}}
 
-.stage{background:linear-gradient(120deg,#ff2d55 0%,#ff3b1f 42%,#ff8a1f 100%);padding:clamp(28px,6vw,96px) max(5vw,16px)}
+.stage{background:linear-gradient(120deg,#50dcff 0%,#468cff 42%,#966eff 100%);padding:clamp(28px,6vw,96px) max(5vw,16px)}
 .term{max-width:1040px;margin:0 auto;background:var(--term);color:var(--termink);border-radius:10px;box-shadow:0 30px 60px -20px rgba(0,0,0,.45),0 0 0 1px rgba(0,0,0,.4);overflow:hidden}
-.bar{display:flex;align-items:center;gap:8px;padding:12px 16px;background:#1c1c1c;border-bottom:1px solid #000}
+.bar{display:flex;align-items:center;gap:8px;padding:12px 16px;background:#161b22;border-bottom:1px solid #000}
 .bar i{width:12px;height:12px;border-radius:50%;background:#3a3a3a}
 .bar b{margin-left:10px;font:500 13px "JetBrains Mono",monospace;color:var(--termdim)}
-.term pre{padding:clamp(16px,2.4vw,28px);font-size:clamp(12.5px,1.25vw,15px);line-height:1.7}
-.t-d{color:var(--termdim)}.t-a{color:#ff7a5c;font-weight:600}.t-g{color:#7bd88f}.t-r{color:#ff6b6b}.t-u{color:#fff;font-weight:600}
+.term pre{padding:clamp(16px,2.4vw,28px);font-size:clamp(11px,1.2vw,14.5px);line-height:1.2;color:#d7dbe0}
+.tlogo{display:block;position:relative}
+.tsvg{position:absolute;top:0;height:3.6em;overflow:visible}
+.t-d{color:var(--termdim)}.t-a{color:#58a6ff;font-weight:600}.t-g{color:#7bd88f}.t-r{color:#ff6b6b}.t-u{color:#fff;font-weight:600}
 .cap{max-width:1040px;margin:14px auto 0;color:#fff;font-size:14px;opacity:.9}
 
-.facts{border-bottom:1.5px solid var(--line);background:linear-gradient(90deg,rgba(255,45,85,.07),rgba(255,138,31,.10))}
-.fact strong{background:linear-gradient(100deg,var(--ink) 30%,#ff3b1f 75%,#ff8a1f);-webkit-background-clip:text;background-clip:text;color:transparent}
-#install{background:radial-gradient(40% 70% at 100% 100%,rgba(255,138,31,.16),transparent 70%),radial-gradient(30% 50% at 0% 0%,rgba(255,45,85,.08),transparent 70%)}
-#safety{background:radial-gradient(45% 70% at 0% 100%,rgba(255,59,31,.12),transparent 70%)}
-#commands{background:radial-gradient(40% 60% at 100% 0%,rgba(255,45,85,.10),transparent 70%),radial-gradient(35% 60% at 0% 100%,rgba(255,138,31,.12),transparent 70%)}
+.facts{border-bottom:1.5px solid var(--line);background:linear-gradient(90deg,rgba(80,220,255,.07),rgba(150,110,255,.10))}
+.fact strong{background:linear-gradient(100deg,var(--ink) 30%,#468cff 75%,#966eff);-webkit-background-clip:text;background-clip:text;color:transparent}
+#install{background:radial-gradient(40% 70% at 100% 100%,rgba(150,110,255,.16),transparent 70%),radial-gradient(30% 50% at 0% 0%,rgba(80,220,255,.08),transparent 70%)}
+#safety{background:radial-gradient(45% 70% at 0% 100%,rgba(70,140,255,.12),transparent 70%)}
+#commands{background:radial-gradient(40% 60% at 100% 0%,rgba(80,220,255,.10),transparent 70%),radial-gradient(35% 60% at 0% 100%,rgba(150,110,255,.12),transparent 70%)}
 .facts .wrap{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
 .fact{padding:clamp(24px,3vw,40px) 20px;border-left:1.5px solid var(--line)}
 .fact:first-child{border-left:0;padding-left:0}
@@ -92,7 +94,7 @@ footer{background:radial-gradient(60% 90% at 100% 100%,rgba(255,59,31,.30),trans
 ol.steps{list-style:none;margin:0;padding:0;counter-reset:s}
 ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:14px 0;border-top:1px solid var(--line)}
 ol.steps li:last-child{border-bottom:1px solid var(--line)}
-ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-height:1.3;color:#ff3b1f}
+ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-height:1.3;color:#468cff}
 .note{margin-top:18px;color:var(--mute);font-size:15px}
 @media(max-width:860px){.install{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.code pre{padding-top:56px}}
@@ -104,12 +106,12 @@ ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-heigh
 .card:not(:nth-child(3n+1)){padding-left:28px;border-left:1.5px solid var(--bg)}
 .card h3{margin-bottom:14px}
 .card p{font-size:16px;opacity:.86}
-.card code{color:#ff8a70}
+.card code{color:#7db8ff}
 @media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.card:not(:nth-child(3n+1)){padding-left:0;border-left:0}.card:nth-child(2n){padding-left:24px;border-left:1.5px solid var(--bg)}}
 @media(max-width:600px){.grid{grid-template-columns:minmax(0,1fr)}.card:nth-child(2n){padding-left:0;border-left:0}}
 
 .safety{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(20px,3vw,40px)}
-.safety div{border-top:5px solid;border-image:linear-gradient(90deg,#ff2d55,#ff3b1f 50%,#ff8a1f) 1;padding-top:20px}
+.safety div{border-top:5px solid;border-image:linear-gradient(90deg,#50dcff,#468cff 50%,#966eff) 1;padding-top:20px}
 .safety h3{margin-bottom:12px}
 .safety p{color:var(--mute);font-size:16px}
 .modes{display:flex;gap:8px;margin:0 0 14px;flex-wrap:wrap}
@@ -117,14 +119,14 @@ ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-heigh
 .modes span:first-child{background:var(--ink);color:var(--bg)}
 @media(max-width:800px){.safety{grid-template-columns:minmax(0,1fr)}}
 
-.measure{background:radial-gradient(50% 80% at 100% 0%,rgba(255,138,31,.20),transparent 70%),radial-gradient(40% 70% at 0% 100%,rgba(255,45,85,.14),transparent 70%),var(--soft)}
+.measure{background:radial-gradient(50% 80% at 100% 0%,rgba(150,110,255,.20),transparent 70%),radial-gradient(40% 70% at 0% 100%,rgba(80,220,255,.14),transparent 70%),var(--soft)}
 .rows{display:grid;gap:28px}
 .row{display:grid;grid-template-columns:180px minmax(0,1fr);gap:24px;align-items:center}
 .row>b{font-weight:800;text-transform:uppercase;font-size:15px}
 .bars{display:grid;gap:8px}
 .bars div{display:grid;grid-template-columns:110px minmax(0,1fr) 120px;align-items:center;gap:12px;font-size:15px}
 .bars i{display:block;height:22px;background:var(--mute)}
-.bars .f i{background:linear-gradient(90deg,#ff2d55,#ff3b1f 55%,#ff8a1f)}
+.bars .f i{background:linear-gradient(90deg,#50dcff,#468cff 55%,#966eff)}
 .bars .f{font-weight:800}
 .bars em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
 .small{margin-top:28px;color:var(--mute);font-size:14px;max-width:60em}
@@ -144,16 +146,21 @@ ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-heigh
 .docs a+a{padding-left:24px;border-left:1.5px solid var(--line)}
 .docs a b{display:block;font-weight:900;font-stretch:112%;text-transform:uppercase;font-size:clamp(24px,2.6vw,34px);line-height:1.05;margin-bottom:10px}
 .docs a span{color:var(--mute);font-size:16px}
-.docs a:hover b{background:linear-gradient(100deg,#ff2d55,#ff8a1f);-webkit-background-clip:text;background-clip:text;color:transparent}
+.docs a:hover b{background:linear-gradient(100deg,#50dcff,#966eff);-webkit-background-clip:text;background-clip:text;color:transparent}
 @media(max-width:760px){.docs{grid-template-columns:minmax(0,1fr)}.docs a+a{padding-left:0;border-left:0}}
 
 footer{background:var(--ink);color:var(--bg);padding:clamp(40px,6vw,80px) max(5vw,16px) 32px}
-footer .big{background:linear-gradient(100deg,var(--bg) 0%,var(--bg) 45%,#ff8a1f 75%,#ff2d55 100%);-webkit-background-clip:text;background-clip:text;color:transparent;padding-bottom:.04em;font-weight:900;font-stretch:125%;text-transform:uppercase;font-size:clamp(64px,16vw,230px);line-height:.85;letter-spacing:-.02em}
+footer .big{background:linear-gradient(100deg,var(--bg) 0%,var(--bg) 45%,#966eff 75%,#50dcff 100%);-webkit-background-clip:text;background-clip:text;color:transparent;padding-bottom:.04em;font-weight:900;font-stretch:125%;text-transform:uppercase;font-size:clamp(64px,16vw,230px);line-height:.85;letter-spacing:-.02em}
 footer .wrap>div:last-child{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:32px;padding-top:20px;border-top:1.5px solid var(--bg);font-size:14px}
 footer a{text-underline-offset:4px}
-footer .by{margin-top:18px;font-weight:900;font-stretch:112%;text-transform:uppercase;font-size:clamp(22px,3vw,40px);line-height:1.05}
-footer .by a{text-decoration:none}
-footer .by a:hover{color:#ff8a1f}
+footer .by{margin-top:22px;font-size:17px}
+footer .by a{display:inline-flex;align-items:center;gap:10px;text-decoration:none;opacity:.85}
+footer .by a:hover{opacity:1}
+footer .by a:hover span{text-decoration:underline;text-underline-offset:4px}
+footer .by .ghm{width:22px;height:22px}
+.ghm{width:18px;height:18px;flex:none}
+nav .gh,.btn{display:inline-flex;align-items:center;gap:8px}
+.bolt{width:.95em;height:.95em;margin-right:6px;vertical-align:-.1em}
 :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
@@ -162,7 +169,7 @@ footer .by a:hover{color:#ff8a1f}
 
 <nav>
   <div class="wrap">
-    <a class="logo" href="#top">Flash</a>
+    <a class="logo" href="#top"><svg class="bolt" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ffd65a" d="M13.5 1 4 13.5h6.5L9 23l10-13h-6.8L13.5 1z"/></svg>Flash</a>
     <div class="links">
       <a href="#install">Install</a>
       <a href="#features">Features</a>
@@ -170,7 +177,7 @@ footer .by a:hover{color:#ff8a1f}
       <a href="#measured">Measured</a>
       <a href="#commands">Commands</a>
     </div>
-    <a class="gh" href="https://github.com/Ashwin3919/Zero-Flash">GitHub</a>
+    <a class="gh" href="https://github.com/Ashwin3919/Zero-Flash"><svg class="ghm" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
   </div>
 </nav>
 
@@ -181,37 +188,35 @@ footer .by a:hover{color:#ff8a1f}
       <p>flash is a coding agent that gives the model one tool, <code>bash</code>, a short prompt, and a transcript it can edit to manage its own context. Everything else is up to the model. One Rust binary that starts in 5&nbsp;ms.</p>
       <div class="cta">
         <a class="btn solid" href="#install">Install</a>
-        <a class="btn" href="https://github.com/Ashwin3919/Zero-Flash">Source</a>
+        <a class="btn" href="https://github.com/Ashwin3919/Zero-Flash"><svg class="ghm" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source</a>
       </div>
     </div>
   </div>
 </header>
 
-<section class="stage" aria-label="An example session">
+<section class="stage" aria-label="The start screen of flash">
   <div class="term">
-    <div class="bar"><i></i><i></i><i></i><b>flash — ~/code/parser</b></div>
-<pre><span class="t-a">flash</span> 0.1.0 <span class="t-d">· claude-opus-5 · ~/code/parser</span>
-<span class="t-u">› the range test fails since yesterday, fix it</span>
+    <div class="bar"><i></i><i></i><i></i><b>flash — ~/code/my-app</b></div>
+<pre>
+<span class="tlogo"><svg class="tsvg" viewBox="0 0 170 60" style="left:3ch;width:17ch" aria-label="FLASH" role="img"><g stroke-width="3.4" stroke-linecap="square"><line x1="25.0" y1="10.0" x2="30.0" y2="10.0" stroke="#50dcff"/><line x1="25.0" y1="10.0" x2="25.0" y2="20.0" stroke="#50dcff"/><line x1="35.0" y1="10.0" x2="30.0" y2="10.0" stroke="#4ed1ff"/><line x1="35.0" y1="10.0" x2="40.0" y2="10.0" stroke="#4ed1ff"/><line x1="45.0" y1="10.0" x2="40.0" y2="10.0" stroke="#4dc6ff"/><line x1="55.0" y1="10.0" x2="55.0" y2="20.0" stroke="#4cbcff"/><line x1="85.0" y1="10.0" x2="90.0" y2="10.0" stroke="#489cff"/><line x1="85.0" y1="10.0" x2="85.0" y2="20.0" stroke="#489cff"/><line x1="95.0" y1="10.0" x2="90.0" y2="10.0" stroke="#4691ff"/><line x1="95.0" y1="10.0" x2="100.0" y2="10.0" stroke="#4691ff"/><line x1="105.0" y1="10.0" x2="100.0" y2="10.0" stroke="#4b8aff"/><line x1="105.0" y1="10.0" x2="105.0" y2="20.0" stroke="#4b8aff"/><line x1="115.0" y1="10.0" x2="120.0" y2="10.0" stroke="#5686ff"/><line x1="115.0" y1="10.0" x2="115.0" y2="20.0" stroke="#5686ff"/><line x1="125.0" y1="10.0" x2="120.0" y2="10.0" stroke="#6082ff"/><line x1="125.0" y1="10.0" x2="130.0" y2="10.0" stroke="#6082ff"/><line x1="135.0" y1="10.0" x2="130.0" y2="10.0" stroke="#6b7eff"/><line x1="135.0" y1="10.0" x2="135.0" y2="20.0" stroke="#6b7eff"/><line x1="145.0" y1="10.0" x2="145.0" y2="20.0" stroke="#767aff"/><line x1="165.0" y1="10.0" x2="165.0" y2="20.0" stroke="#8b72ff"/><line x1="25.0" y1="30.0" x2="25.0" y2="20.0" stroke="#50dcff"/><line x1="25.0" y1="30.0" x2="25.0" y2="40.0" stroke="#50dcff"/><line x1="25.0" y1="30.0" x2="30.0" y2="30.0" stroke="#50dcff"/><line x1="35.0" y1="30.0" x2="30.0" y2="30.0" stroke="#4ed1ff"/><line x1="55.0" y1="30.0" x2="55.0" y2="20.0" stroke="#4cbcff"/><line x1="55.0" y1="30.0" x2="55.0" y2="40.0" stroke="#4cbcff"/><line x1="85.0" y1="30.0" x2="85.0" y2="20.0" stroke="#489cff"/><line x1="85.0" y1="30.0" x2="85.0" y2="40.0" stroke="#489cff"/><line x1="85.0" y1="30.0" x2="90.0" y2="30.0" stroke="#489cff"/><line x1="95.0" y1="30.0" x2="90.0" y2="30.0" stroke="#4691ff"/><line x1="95.0" y1="30.0" x2="100.0" y2="30.0" stroke="#4691ff"/><line x1="105.0" y1="30.0" x2="105.0" y2="20.0" stroke="#4b8aff"/><line x1="105.0" y1="30.0" x2="105.0" y2="40.0" stroke="#4b8aff"/><line x1="105.0" y1="30.0" x2="100.0" y2="30.0" stroke="#4b8aff"/><line x1="115.0" y1="30.0" x2="115.0" y2="20.0" stroke="#5686ff"/><line x1="115.0" y1="30.0" x2="120.0" y2="30.0" stroke="#5686ff"/><line x1="125.0" y1="30.0" x2="120.0" y2="30.0" stroke="#6082ff"/><line x1="125.0" y1="30.0" x2="130.0" y2="30.0" stroke="#6082ff"/><line x1="135.0" y1="30.0" x2="130.0" y2="30.0" stroke="#6b7eff"/><line x1="135.0" y1="30.0" x2="135.0" y2="40.0" stroke="#6b7eff"/><line x1="145.0" y1="30.0" x2="145.0" y2="20.0" stroke="#767aff"/><line x1="145.0" y1="30.0" x2="145.0" y2="40.0" stroke="#767aff"/><line x1="145.0" y1="30.0" x2="150.0" y2="30.0" stroke="#767aff"/><line x1="155.0" y1="30.0" x2="150.0" y2="30.0" stroke="#8076ff"/><line x1="155.0" y1="30.0" x2="160.0" y2="30.0" stroke="#8076ff"/><line x1="165.0" y1="30.0" x2="165.0" y2="20.0" stroke="#8b72ff"/><line x1="165.0" y1="30.0" x2="165.0" y2="40.0" stroke="#8b72ff"/><line x1="165.0" y1="30.0" x2="160.0" y2="30.0" stroke="#8b72ff"/><line x1="25.0" y1="50.0" x2="25.0" y2="40.0" stroke="#50dcff"/><line x1="55.0" y1="50.0" x2="55.0" y2="40.0" stroke="#4cbcff"/><line x1="55.0" y1="50.0" x2="60.0" y2="50.0" stroke="#4cbcff"/><line x1="65.0" y1="50.0" x2="60.0" y2="50.0" stroke="#4ab1ff"/><line x1="65.0" y1="50.0" x2="70.0" y2="50.0" stroke="#4ab1ff"/><line x1="75.0" y1="50.0" x2="70.0" y2="50.0" stroke="#49a6ff"/><line x1="85.0" y1="50.0" x2="85.0" y2="40.0" stroke="#489cff"/><line x1="105.0" y1="50.0" x2="105.0" y2="40.0" stroke="#4b8aff"/><line x1="115.0" y1="50.0" x2="115.0" y2="40.0" stroke="#5686ff"/><line x1="115.0" y1="50.0" x2="120.0" y2="50.0" stroke="#5686ff"/><line x1="125.0" y1="50.0" x2="120.0" y2="50.0" stroke="#6082ff"/><line x1="125.0" y1="50.0" x2="130.0" y2="50.0" stroke="#6082ff"/><line x1="135.0" y1="50.0" x2="135.0" y2="40.0" stroke="#6b7eff"/><line x1="135.0" y1="50.0" x2="130.0" y2="50.0" stroke="#6b7eff"/><line x1="145.0" y1="50.0" x2="145.0" y2="40.0" stroke="#767aff"/><line x1="165.0" y1="50.0" x2="165.0" y2="40.0" stroke="#8b72ff"/></g></svg>     <span style="color:#50dcff;font-weight:700;"> </span><span style="color:#4ed1ff;font-weight:700;"> </span><span style="color:#4dc6ff;font-weight:700;"> </span><span style="color:#4cbcff;font-weight:700;"> </span><span style="color:#4ab1ff;font-weight:700;"> </span><span style="color:#49a6ff;font-weight:700;"> </span><span style="color:#489cff;font-weight:700;"> </span><span style="color:#4691ff;font-weight:700;"> </span><span style="color:#4b8aff;font-weight:700;"> </span><span style="color:#5686ff;font-weight:700;"> </span><span style="color:#6082ff;font-weight:700;"> </span><span style="color:#6b7eff;font-weight:700;"> </span><span style="color:#767aff;font-weight:700;"> </span><span style="color:#8076ff;font-weight:700;"> </span><span style="color:#8b72ff;font-weight:700;"> </span>
+  <span style="color:#ffd65a;font-weight:700;display:inline-block;width:2ch">⚡</span> <span style="color:#50dcff;font-weight:700;"> </span><span style="color:#4ed1ff;font-weight:700;"> </span><span style="color:#4dc6ff;font-weight:700;"> </span><span style="color:#4cbcff;font-weight:700;"> </span><span style="color:#4ab1ff;font-weight:700;"> </span><span style="color:#49a6ff;font-weight:700;"> </span><span style="color:#489cff;font-weight:700;"> </span><span style="color:#4691ff;font-weight:700;"> </span><span style="color:#4b8aff;font-weight:700;"> </span><span style="color:#5686ff;font-weight:700;"> </span><span style="color:#6082ff;font-weight:700;"> </span><span style="color:#6b7eff;font-weight:700;"> </span><span style="color:#767aff;font-weight:700;"> </span><span style="color:#8076ff;font-weight:700;"> </span><span style="color:#8b72ff;font-weight:700;"> </span>   <span style="color:#828c9b;">v0.1.0</span>
+     <span style="color:#50dcff;font-weight:700;"> </span><span style="color:#4ed1ff;font-weight:700;"> </span><span style="color:#4dc6ff;font-weight:700;"> </span><span style="color:#4cbcff;font-weight:700;"> </span><span style="color:#4ab1ff;font-weight:700;"> </span><span style="color:#49a6ff;font-weight:700;"> </span><span style="color:#489cff;font-weight:700;"> </span><span style="color:#4691ff;font-weight:700;"> </span><span style="color:#4b8aff;font-weight:700;"> </span><span style="color:#5686ff;font-weight:700;"> </span><span style="color:#6082ff;font-weight:700;"> </span><span style="color:#6b7eff;font-weight:700;"> </span><span style="color:#767aff;font-weight:700;"> </span><span style="color:#8076ff;font-weight:700;"> </span><span style="color:#8b72ff;font-weight:700;"> </span>   <span style="color:#828c9b;">an agent harness that leaves the decisions to the model</span>
+</span>
+  <span style="color:#3a5c8c;">╭─────────────────────────────────────────────────────────────────────────╮</span>
+  <span style="color:#3a5c8c;">│</span> <span style="color:#828c9b;">model   </span> claude-opus-5 · effort high                                   <span style="color:#3a5c8c;">│</span>
+  <span style="color:#3a5c8c;">│</span> <span style="color:#828c9b;">folder  </span> ~/code/my-app                                                 <span style="color:#3a5c8c;">│</span>
+  <span style="color:#3a5c8c;">│</span> <span style="color:#828c9b;">session </span> new · 20261214-175104-3fff30                                  <span style="color:#3a5c8c;">│</span>
+  <span style="color:#3a5c8c;">╰─────────────────────────────────────────────────────────────────────────╯</span>
+  <span style="color:#828c9b;">/ commands · @ files · ! shell · tab completes · esc stops · ⇧⏎ new line</span>
 
-<span class="t-a">●</span> Run the tests
-  <span class="t-d">$</span> cargo test
-  <span class="t-d">└</span> exit 101, 4.2s <span class="t-r">· 1 failed: parse_range_inclusive</span>
-<span class="t-a">●</span> Find the change that broke it
-  <span class="t-d">$</span> git log -p -1 -- src/range.rs
-  <span class="t-d">└</span> exit 0, 0.1s
-<span class="t-a">●</span> Fix the off-by-one in parse_range
-  <span class="t-d">$</span> sed -i '' 's/start..end/start..=end/' src/range.rs
-  <span class="t-d">└</span> exit 0, 0.0s
-<span class="t-a">●</span> Run the tests again
-  <span class="t-d">$</span> cargo test
-  <span class="t-d">└</span> exit 0, 3.9s <span class="t-g">· 42 passed</span>
-
-The range was made exclusive in yesterday's commit, so the last
-value was dropped. It is inclusive again and all 42 tests pass.
-
-<span class="t-d">auto · context 3% · in 18,204 (cached 12,880) out 1,146 · 0.3 min</span></pre>
+  <span style="color:#58a6ff;">›</span> <span style="color:#58a6ff;font-weight:700;">/help</span>           <span style="color:#828c9b;">every command, searchable: ⏎ runs one; and the keys</span>
+<span style="color:#3a5c8c;">╭─────────────────────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#3a5c8c;">│</span> <span style="color:#58a6ff;">›</span> /he                                                                                       <span style="color:#3a5c8c;">│</span>
+<span style="color:#3a5c8c;">╰─────────────────────────────────────────────────────────────────────────────────────────────╯</span>
+<span style="color:#828c9b;">  </span><span style="color:#78d296;">auto</span>
+</pre>
   </div>
-  <p class="cap">An example session, drawn for this page.</p>
+  <p class="cap">The real start screen of flash 0.1.0, with the command menu open after typing <code>/he</code>.</p>
 </section>
 
 <section class="facts band" style="padding-block:0" aria-label="In numbers">
@@ -340,7 +345,7 @@ flash doctor</pre>
 <footer>
   <div class="wrap">
     <div class="big">Flash</div>
-    <div class="by">Made by <a href="https://github.com/Ashwin3919">Ashwin Shirke</a></div>
+    <div class="by"><a href="https://github.com/Ashwin3919"><svg class="ghm" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>Made by Ashwin Shirke</span></a></div>
     <div>
       <span>Version 0.1.0, early. MIT license. A Rust port of <a href="https://github.com/microsoft/FreeHand">Freehand</a>.</span>
       <span><a href="https://github.com/Ashwin3919/Zero-Flash">GitHub</a> · <a href="https://github.com/Ashwin3919/Zero-Flash/issues">Issues</a></span>
@@ -387,7 +392,7 @@ flash doctor</pre>
   document.getElementById('chat').innerHTML = rows(chat);
 
   // a few sparkles per band: [left %, top %, size px, colour, seconds, delay]
-  const warm = '#ff3b1f', pink = '#ff2d55', sun = '#ff8a1f', white = '#ffffff';
+  const warm = '#468cff', pink = '#50dcff', sun = '#966eff', white = '#ffffff';
   const sky = {
     '.hero': [[86, 12, 52, warm, 3.2, 0], [74, 34, 24, sun, 2.6, .8], [94, 44, 32, pink, 3.8, 1.6], [62, 9, 16, sun, 2.9, 2.1], [80, 62, 20, warm, 3.4, .4], [52, 80, 12, pink, 2.4, 1.2], [68, 52, 14, pink, 3.1, 2.6], [97, 20, 14, sun, 2.7, .2], [44, 6, 10, warm, 3.5, 1.9], [90, 80, 26, sun, 3, 1]],
     '.stage': [[4, 12, 26, white, 3, .5], [95, 20, 18, white, 2.6, 1.4], [92, 82, 30, white, 3.6, 0], [6, 76, 14, white, 2.8, 2], [2, 45, 10, white, 2.4, 1], [97, 52, 12, white, 3.2, .7]],
