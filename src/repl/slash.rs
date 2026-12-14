@@ -1104,13 +1104,41 @@ fn status(r: &mut Repl, _: &str) -> Result<Flow> {
     crate::out!("{}", a.ui.dim(&report));
     if m.n(Meta::Subagents) > 0 {
         r.say(&format!(
-            "subagents {} · in {} out {} (included above)",
+            "subagents {} · in {} out {} (not in the tokens line above)",
             m.n(Meta::Subagents),
             commas(m.n(Meta::SubagentInputTokens)),
             commas(m.n(Meta::SubagentOutputTokens))
         ));
     }
+    usage_chart(r);
     Ok(Continue)
+}
+
+/// Under /status: the token chart. In the interface it opens to move through and zoom; on closing (or with no
+/// interface) the whole-session view stays printed.
+fn usage_chart(r: &Repl) {
+    use super::usage_chart::{explore, read, view, Ink, Style};
+    let msgs = read(&r.agent.session.dir.join("log/journal.jsonl"));
+    if msgs.is_empty() {
+        return;
+    }
+    let ui = &r.agent.ui;
+    let ink = |k: Ink, s: &str| match k {
+        Ink::New => ui.paint("36", "34", s),
+        Ink::Cached => ui.paint("90", "90", s),
+        Ink::Output => ui.paint("33", "33", s),
+        Ink::Context => ui.paint("35", "35", s),
+        Ink::Dim => ui.dim(s),
+        Ink::Strong => ui.paint("1;36", "1;34", s),
+    };
+    let st = Style { color: ui.paint("1", "1", "x") != "x", ink: &ink };
+    if crate::tui::active() {
+        explore(&msgs, &st);
+    }
+    crate::out!();
+    for l in view(&msgs, &[], (0, msgs.len()), None, crate::tui::screen_cols().saturating_sub(2), &st) {
+        crate::out!("{l}");
+    }
 }
 
 fn config(r: &mut Repl, arg: &str) -> Result<Flow> {

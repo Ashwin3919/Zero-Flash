@@ -125,7 +125,7 @@ chooses, `Esc` cancels. These are `/model`, `/effort`, `/permissions`, `/sandbox
 | `/new` | new session in this folder (also `/clear`, `/reset`) |
 | `/resume [ID]` | switch to an earlier session; no id lists them (also `/continue`) |
 | `/rename TITLE` | name this session |
-| `/status`, `/usage` | model, key, context size, tokens, cost (also `/cost`, `/stats`) |
+| `/status`, `/usage` | model, key, context size, tokens, cost (also `/cost`, `/stats`), then a chart of tokens per message: new input, cached input, output and context. Up to 10 messages show one by one; more split into 5 groups: ← → choose one, ⏎ zooms in, Esc zooms out |
 | `/config` | set up your defaults: service, API key, main, backup and cheap models; `/config show` lists this session's settings; `/config KEY=VALUE` changes one for this session (also `/settings`) |
 | `/session` | where this session is saved |
 | `/quit` | leave (also `/exit`) |

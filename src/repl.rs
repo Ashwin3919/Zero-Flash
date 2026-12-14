@@ -8,6 +8,7 @@ mod settings;
 mod slash;
 mod steps;
 mod turn;
+mod usage_chart;
 mod viewer;
 
 use crate::agent::Agent;

@@ -98,7 +98,8 @@ impl Display {
         self.terminal && !self.quiet
     }
 
-    fn paint(&self, code_dark: &str, code_light: &str, s: &str) -> String {
+    /// `s` in a colour of the theme: an SGR code for dark terminals and one for light; plain when colour is off.
+    pub fn paint(&self, code_dark: &str, code_light: &str, s: &str) -> String {
         if !self.color {
             return s.to_string();
         }
