@@ -165,6 +165,15 @@ chooses, `Esc` cancels. These are `/model`, `/effort`, `/permissions`, `/sandbox
 Answers: `y` once, `a` always for this project (saved as a prefix such as `git push`), `n` no. In `-p` runs nobody
 can be asked, so such commands are refused. `"deny_commands": ["regex", ...]` blocks patterns in every mode.
 
+**The judge** (`"permissions_judge"`, on by default). Some questions are *hard* and always reach you: `sudo`,
+`git push`, publishing, infra changes, `curl | sh`, deleting outside the folder (`rm -rf ~/x`, `rm -r ..`, `rm *`),
+and changes to flash's own settings or prompt. The rest are *soft*: deleting inside the folder, `git reset --hard`,
+`git clean`, deletes from scripts, and in `ask` mode any write. A soft one goes first to your `chore_model` (else
+the main model), which sees your last three messages, the folder, the command and the reason, and either runs it
+(`✓ allowed by MODEL: reason`) or asks you with its reason. It never sees file contents or command output; a failed
+or unclear answer means asking you. Verdicts are kept for the session, logged as `judged` in the journal, and their
+tokens count toward the session. It is off in `yolo` (nothing is asked) and in subagents.
+
 **Flash's own settings.** Ask in plain words ("switch to low effort", "use sonnet") and Flash runs
 `flash config set KEY VALUE`. Safe keys (`flash config keys`: model, reasoning_effort, subagent_model, chore_model,
 status_line, parallel_tool_calls, bash_timeout_s, tool_output_max_chars, max_retries) are checked, saved and applied
@@ -251,6 +260,7 @@ resume. Command-line flags win over both.
 | `progress_updates` | off | ask the model for a sentence before and during its work (the chat shows each step anyway); flash may turn it on when you ask |
 | `compaction` | `{"enabled": false}` | `threshold_tokens`, `reserve_tokens` (16384), `keep_recent_tokens` (20000); off still compacts at the window edge; `threshold_percent` (30–95) compacts at that % of the window, set with ← → in `/config` or `/compact` |
 | `permissions` | `auto` | `auto`, `ask`, `yolo` |
+| `permissions_judge` | `true` | let the chore model answer soft approval questions (see Permissions) |
 | `deny_commands` / `allow_commands` | `[]` | regexes always refused / prefixes never asked about |
 | `sandbox` | `off` | `off`, `workspace-write`, `read-only` |
 | `sandbox_network` | `true` | network inside the sandbox |

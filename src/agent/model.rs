@@ -118,7 +118,7 @@ Check your provider's prompt caching. (\"cache_warning\": false in ~/.flash/conf
         }
     }
 
-    fn call_once(&mut self, cfg: &Config, prompt: &str, items: Option<&[Value]>, tools: &[Value], purpose: &str) -> Result<(Reply, f64), Fail> {
+    pub(super) fn call_once(&mut self, cfg: &Config, prompt: &str, items: Option<&[Value]>, tools: &[Value], purpose: &str) -> Result<(Reply, f64), Fail> {
         let max = cfg.u64("max_retries").unwrap_or(6) as u32;
         let key = provider::key_env(cfg, self.provider.as_ref()).and_then(|e| provider::key_value(&e));
         let (mut tries, mut net_tries) = (0u32, 0u32);

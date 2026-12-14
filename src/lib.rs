@@ -18,6 +18,7 @@ pub mod compaction;
 pub mod config;
 pub mod context;
 pub mod hooks;
+pub mod judge;
 pub mod keys;
 pub mod mcp;
 pub mod meter;

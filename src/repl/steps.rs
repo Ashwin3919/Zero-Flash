@@ -1,5 +1,5 @@
 //! Ctrl+O (or /steps): what the last answer did. Every command the model ran since your last message, with its
-//! exit code and time; Enter shows a command's full output, Esc goes back. Read from the session's journal, so
+//! exit code, time and how it was approved (the judge, or you); Enter shows a command's full output, Esc goes back. Read from the session's journal, so
 //! it costs nothing and works for any earlier answer of the session too.
 
 use super::Repl;
@@ -20,16 +20,54 @@ pub(super) struct Step {
     pub output: Option<PathBuf>,
     /// Why it was not run, when it was refused.
     pub blocked: Option<String>,
+    /// The judge's verdict, when it was asked: (allowed, reason, model).
+    pub judge: Option<(bool, String, String)>,
+    /// The person's answer, when they were asked: "yes", or "always: <prefix>".
+    pub person: Option<String>,
 }
 
 impl Step {
+    /// How it got approval, in a few words: "judge ✓", "asked you · yes", "judge → asked you · no", or "".
+    fn approval_tag(&self) -> String {
+        let judge = match &self.judge {
+            Some((true, _, _)) => return "judge ✓".into(),
+            Some((false, _, _)) => "judge → ",
+            None => "",
+        };
+        match (&self.person, &self.blocked) {
+            (Some(a), _) => format!("{judge}asked you · {}", if a == "yes" { "yes" } else { "always" }),
+            (None, Some(_)) if self.judge.is_some() => format!("{judge}asked you · no"),
+            _ => String::new(),
+        }
+    }
+
+    /// The approval story in full, for the step's detail view.
+    fn approval_lines(&self) -> Vec<String> {
+        let mut out = vec![];
+        if let Some((allowed, reason, model)) = &self.judge {
+            let verdict = if *allowed { "allowed it" } else { "asked you" };
+            out.push(format!("judge ({model}) {verdict}: {reason}"));
+        }
+        match (&self.person, &self.blocked) {
+            (Some(a), _) if a == "yes" => out.push("you said yes (this time)".into()),
+            (Some(a), _) => out.push(format!("you said always allow: {}", a.trim_start_matches("always: "))),
+            (None, Some(_)) if self.judge.is_some() => out.push("you said no".into()),
+            _ => {}
+        }
+        out
+    }
+
     fn label(&self, n: usize) -> String {
-        let (mark, how) = match (&self.blocked, self.exit_code) {
+        let (mark, mut how) = match (&self.blocked, self.exit_code) {
             (Some(_), _) => ("\x1b[33m⊘\x1b[0m", "refused".to_string()),
             (None, Some(0)) => ("\x1b[32m✓\x1b[0m", format!("{:.1}s", self.duration_s.unwrap_or(0.0))),
             (None, Some(c)) => ("\x1b[31m✗\x1b[0m", format!("exit {c} · {:.1}s", self.duration_s.unwrap_or(0.0))),
             (None, None) => ("\x1b[2m…\x1b[0m", "no result".to_string()),
         };
+        let tag = self.approval_tag();
+        if !tag.is_empty() {
+            how = format!("{how} · {tag}");
+        }
         let cmd = self.command.lines().next().unwrap_or("").chars().take(60).collect::<String>();
         format!("{n:>2}. {mark} {:<34} \x1b[2m$ {cmd}   {how}\x1b[0m", self.description.chars().take(34).collect::<String>())
     }
@@ -52,7 +90,23 @@ pub(super) fn last_steps(journal: &str) -> Vec<Step> {
                     duration_s: None,
                     output: None,
                     blocked: None,
+                    judge: None,
+                    person: None,
                 });
+            }
+            "judged" => {
+                if let Some(s) = steps.iter_mut().rev().find(|s| s.exit_code.is_none() && s.blocked.is_none()) {
+                    s.judge = Some((ev["allowed"] == Value::Bool(true), ev["reason"].as_str().unwrap_or("").to_string(),
+                                    ev["model"].as_str().unwrap_or("the judge").to_string()));
+                }
+            }
+            "approved" => {
+                if let Some(s) = steps.iter_mut().rev().find(|s| s.exit_code.is_none() && s.blocked.is_none()) {
+                    s.person = Some(match ev["always"].as_str() {
+                        Some(p) => format!("always: {p}"),
+                        None => "yes".into(),
+                    });
+                }
             }
             "tool_result" => {
                 if let Some(s) = steps.iter_mut().rev().find(|s| s.exit_code.is_none() && s.blocked.is_none()) {
@@ -121,6 +175,9 @@ fn show_step(s: &Step, n: usize, ui: &crate::ui::Display) {
     for l in s.command.lines() {
         crate::out!("{}", ui.dim(&format!("$ {l}")));
     }
+    for l in s.approval_lines() {
+        crate::out!("{}", ui.dim(&format!("· {l}")));
+    }
     for l in full_output(s, 400) {
         crate::out!("{l}");
     }
@@ -167,12 +224,36 @@ mod tests {
     }
 
     #[test]
+    fn steps_show_how_each_command_was_approved() {
+        use serde_json::json;
+        let call = |c: &str| ev(json!({"kind": "tool_call", "args": json!({"description": "d", "command": c}).to_string()}));
+        let done = ev(json!({"kind": "tool_result", "exit_code": 0, "duration_s": 0.1, "output": "/x"}));
+        let judged = |ok: bool| ev(json!({"kind": "judged", "allowed": ok, "reason": "why", "model": "haiku"}));
+        let journal = [
+            ev(json!({"kind": "user", "text": "go"})),
+            call("ls"), done.clone(),
+            call("rm -rf build"), judged(true), done.clone(),
+            call("rm app.py"), judged(false), ev(json!({"kind": "approved", "always": false})), done.clone(),
+            call("git push"), ev(json!({"kind": "approved", "always": "git push"})), done.clone(),
+            call("rm notes.txt"), judged(false), ev(json!({"kind": "tool_blocked", "reason": "the person said no", "asked": true})),
+        ].concat();
+        let s = last_steps(&journal);
+        let tags: Vec<String> = s.iter().map(|s| s.approval_tag()).collect();
+        assert_eq!(tags, vec!["", "judge ✓", "judge → asked you · yes", "asked you · always", "judge → asked you · no"]);
+        assert!(crate::tui::strip_ansi(&s[1].label(2)).contains("0.1s · judge ✓"));
+        assert_eq!(s[2].approval_lines(), vec!["judge (haiku) asked you: why", "you said yes (this time)"]);
+        assert_eq!(s[3].approval_lines(), vec!["you said always allow: git push"]);
+        assert!(s[0].approval_lines().is_empty());
+    }
+
+    #[test]
     fn full_output_skips_the_command_line_and_cuts_long_outputs() {
         let dir = std::env::temp_dir().join(format!("flash-steps-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("out.txt");
         std::fs::write(&f, "$ seq 5\n1\n2\n3\n4\n5\n").unwrap();
-        let s = Step { description: "count".into(), command: "seq 5".into(), exit_code: Some(0), duration_s: Some(0.0), output: Some(f), blocked: None };
+        let s = Step { description: "count".into(), command: "seq 5".into(), exit_code: Some(0), duration_s: Some(0.0), output: Some(f),
+                       blocked: None, judge: None, person: None };
         assert_eq!(full_output(&s, 10), vec!["1", "2", "3", "4", "5"]);
         let cut = full_output(&s, 2);
         assert_eq!(&cut[..2], &["1", "2"]);

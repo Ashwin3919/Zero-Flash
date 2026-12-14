@@ -29,7 +29,8 @@ pub fn defaults() -> Map<String, Value> {
         "chore_model": null,
         "subagents": true,
         "subagent_model": null,
-        "subagent_max_depth": 2
+        "subagent_max_depth": 2,
+        "permissions_judge": true
     });
     match v {
         Value::Object(m) => m,
