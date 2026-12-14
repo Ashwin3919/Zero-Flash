@@ -133,6 +133,9 @@ impl Repl {
                     if out.status != Status::Done {
                         crate::out!("{}", self.agent.ui.warn(&format!("{}: {}", out.status, out.summary)));
                     }
+                    if out.status == Status::Error {
+                        self.last_error = Some(out.summary.clone());
+                    }
                     reply = out.summary;
                 }
                 Err(Interrupted) => {

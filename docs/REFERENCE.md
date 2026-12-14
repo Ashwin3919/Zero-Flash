@@ -147,6 +147,8 @@ chooses, `Esc` cancels. These are `/model`, `/effort`, `/permissions`, `/sandbox
 | `/mcp` | your MCP servers and their tools |
 | `/hooks` | your hooks |
 | `/doctor` | check config, key, tools, folders |
+| `/issue [WHAT BROKE]` | report a bug in flash as a GitHub issue: the chore model drafts it from your words and the last error; you see it all and send, edit or cancel. Sent with your `gh` login, else on GitHub's new-issue page in your browser |
+| `/feedback [IDEA]` | the same for an idea or feedback (label `enhancement`) |
 | `/skills` | skills a new session here is told about |
 | `/theme dark\|light\|mono` | colours |
 | `/vim` | vim keys in the input (toggle) |
@@ -272,6 +274,8 @@ resume. Command-line flags win over both.
 | `subagents` | `true` | let the model start helper agents |
 | `subagent_model` | `chore_model` | model for subagents |
 | `subagent_max_depth` | `2` | nesting limit |
+| `issue_repo` | `Ashwin3919/Zero-Flash` | where `/issue` and `/feedback` file reports |
+| `issue_private_words` | `[]` | words a report may never contain (case ignored). Every report is public, so flash also takes out links, home folders and anything like a key, and checks again before sending |
 | `send_reasoning` | `auto` | `openai-chat`: send earlier reasoning back (DeepSeek, Kimi, GLM need it) |
 | `request_extra` | none | extra request fields, sent as given |
 | `hooks`, `mcp_servers`, `theme`, `vim`, `show_thinking` | | user-level only |

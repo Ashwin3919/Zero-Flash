@@ -52,6 +52,8 @@ pub struct Repl {
     /// Side questions asked during a turn: where their answers arrive, and how many are still out.
     asides: (std::sync::mpsc::Sender<turn::AsideDone>, std::sync::mpsc::Receiver<turn::AsideDone>),
     asides_pending: usize,
+    /// The last turn that ended in an error, for /issue.
+    last_error: Option<String>,
 }
 
 /// Ctrl+X in the classic chat: quit, whatever is typed.
@@ -94,7 +96,7 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
     let classic = overrides.get("ui").and_then(|v| v.as_str()) == Some("classic")
         || user_pref("ui").and_then(|v| v.as_str().map(|s| s == "classic")).unwrap_or(false)
         || std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
-    let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![], subtasks: Arc::new(std::sync::Mutex::new(vec![])),
+    let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![], subtasks: Arc::new(std::sync::Mutex::new(vec![])), last_error: None,
                        asides: std::sync::mpsc::channel(), asides_pending: 0 };
     if !classic {
         return r.run_tui(resuming, first);
