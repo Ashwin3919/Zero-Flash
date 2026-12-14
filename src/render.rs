@@ -121,7 +121,6 @@ impl Markdown {
     }
 
     fn styled_text(&mut self, line: &str, trimmed: &str, p: &Palette) -> String {
-        let p = p;
         if trimmed.starts_with("```") {
             self.in_code = !self.in_code;
             if self.in_code {
@@ -132,7 +131,7 @@ impl Markdown {
             return format!("{}╰─{RESET}", p.dim);
         }
         if self.in_code {
-            return format!("{}│{RESET} {}", p.dim, code_line(line, &self.lang, &p));
+            return format!("{}│{RESET} {}", p.dim, code_line(line, &self.lang, p));
         }
         let cols = self.cols();
         if let Some(rest) = heading(trimmed) {
