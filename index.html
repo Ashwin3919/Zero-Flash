@@ -28,9 +28,10 @@ h2{font-size:clamp(34px,5vw,64px)}
 h3{font-size:clamp(19px,1.7vw,22px);font-stretch:100%;letter-spacing:0}
 p{margin:0}
 .wrap{max-width:1240px;margin:0 auto}
-.band{padding-block:clamp(56px,8vw,120px);padding-inline:max(5vw,16px)}
+.band{position:relative;isolation:isolate;overflow:hidden;padding-block:clamp(56px,8vw,120px);padding-inline:max(5vw,16px)}
+.grad{background:linear-gradient(100deg,#ff2d55,#ff3b1f 50%,#ff8a1f);-webkit-background-clip:text;background-clip:text;color:transparent}
 
-nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:0 max(5vw,16px)}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:3px solid;border-image:linear-gradient(90deg,#ff2d55,#ff3b1f 50%,#ff8a1f) 1;padding:0 max(5vw,16px)}
 nav .wrap{display:flex;align-items:center;gap:28px;height:64px}
 nav .logo{font-weight:900;font-stretch:125%;font-size:22px;text-transform:uppercase;text-decoration:none;margin-right:auto}
 nav .links{display:flex;gap:24px;overflow-x:auto}
@@ -41,7 +42,7 @@ nav .gh:hover{background:var(--ink);color:var(--bg)}
 @media(max-width:760px){nav .links{display:none}}
 
 .hero,.stage,.inv,footer{position:relative;overflow:hidden;isolation:isolate}
-.hero{background:radial-gradient(55% 75% at 96% 0%,rgba(255,59,31,.20),transparent 70%),radial-gradient(40% 60% at 62% 100%,rgba(255,138,31,.16),transparent 70%),radial-gradient(30% 45% at 100% 70%,rgba(255,45,85,.12),transparent 70%),var(--bg)}
+.hero{background:radial-gradient(55% 80% at 98% 0%,rgba(255,59,31,.32),transparent 70%),radial-gradient(42% 65% at 60% 105%,rgba(255,138,31,.26),transparent 70%),radial-gradient(32% 50% at 100% 75%,rgba(255,45,85,.22),transparent 70%),radial-gradient(25% 40% at 0% 0%,rgba(255,138,31,.12),transparent 70%),var(--bg)}
 .inv{background:radial-gradient(50% 70% at 100% 0%,rgba(255,59,31,.32),transparent 70%),radial-gradient(40% 60% at 0% 100%,rgba(255,45,85,.22),transparent 70%),var(--ink)}
 footer{background:radial-gradient(60% 90% at 100% 100%,rgba(255,59,31,.30),transparent 70%),var(--ink)}
 .star{position:absolute;z-index:-1;width:var(--s);height:var(--s);color:var(--c);pointer-events:none;animation:tw var(--d) ease-in-out var(--w) infinite}
@@ -55,7 +56,7 @@ footer{background:radial-gradient(60% 90% at 100% 100%,rgba(255,59,31,.30),trans
 .cta{display:flex;gap:12px;flex-wrap:wrap;justify-content:flex-end}
 .btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;font-weight:800;font-size:15px;text-transform:uppercase;text-decoration:none;border:1.5px solid var(--line)}
 .btn.solid{background:var(--ink);color:var(--bg)}
-.btn:hover{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn:hover{background:linear-gradient(100deg,#ff2d55,#ff3b1f 50%,#ff8a1f);border-color:#ff3b1f;color:#fff}
 @media(max-width:760px){.lede{grid-template-columns:minmax(0,1fr)}.cta{justify-content:flex-start}}
 
 .stage{background:linear-gradient(120deg,#ff2d55 0%,#ff3b1f 42%,#ff8a1f 100%);padding:clamp(28px,6vw,96px) max(5vw,16px)}
@@ -67,7 +68,11 @@ footer{background:radial-gradient(60% 90% at 100% 100%,rgba(255,59,31,.30),trans
 .t-d{color:var(--termdim)}.t-a{color:#ff7a5c;font-weight:600}.t-g{color:#7bd88f}.t-r{color:#ff6b6b}.t-u{color:#fff;font-weight:600}
 .cap{max-width:1040px;margin:14px auto 0;color:#fff;font-size:14px;opacity:.9}
 
-.facts{border-bottom:1.5px solid var(--line)}
+.facts{border-bottom:1.5px solid var(--line);background:linear-gradient(90deg,rgba(255,45,85,.07),rgba(255,138,31,.10))}
+.fact strong{background:linear-gradient(100deg,var(--ink) 30%,#ff3b1f 75%,#ff8a1f);-webkit-background-clip:text;background-clip:text;color:transparent}
+#install{background:radial-gradient(40% 70% at 100% 100%,rgba(255,138,31,.16),transparent 70%),radial-gradient(30% 50% at 0% 0%,rgba(255,45,85,.08),transparent 70%)}
+#safety{background:radial-gradient(45% 70% at 0% 100%,rgba(255,59,31,.12),transparent 70%)}
+#commands{background:radial-gradient(40% 60% at 100% 0%,rgba(255,45,85,.10),transparent 70%),radial-gradient(35% 60% at 0% 100%,rgba(255,138,31,.12),transparent 70%)}
 .facts .wrap{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
 .fact{padding:clamp(24px,3vw,40px) 20px;border-left:1.5px solid var(--line)}
 .fact:first-child{border-left:0;padding-left:0}
@@ -87,7 +92,7 @@ footer{background:radial-gradient(60% 90% at 100% 100%,rgba(255,59,31,.30),trans
 ol.steps{list-style:none;margin:0;padding:0;counter-reset:s}
 ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:14px 0;border-top:1px solid var(--line)}
 ol.steps li:last-child{border-bottom:1px solid var(--line)}
-ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-height:1.3}
+ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-height:1.3;color:#ff3b1f}
 .note{margin-top:18px;color:var(--mute);font-size:15px}
 @media(max-width:860px){.install{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.code pre{padding-top:56px}}
@@ -104,7 +109,7 @@ ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-heigh
 @media(max-width:600px){.grid{grid-template-columns:minmax(0,1fr)}.card:nth-child(2n){padding-left:0;border-left:0}}
 
 .safety{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(20px,3vw,40px)}
-.safety div{border-top:4px solid var(--ink);padding-top:20px}
+.safety div{border-top:5px solid;border-image:linear-gradient(90deg,#ff2d55,#ff3b1f 50%,#ff8a1f) 1;padding-top:20px}
 .safety h3{margin-bottom:12px}
 .safety p{color:var(--mute);font-size:16px}
 .modes{display:flex;gap:8px;margin:0 0 14px;flex-wrap:wrap}
@@ -112,7 +117,7 @@ ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-heigh
 .modes span:first-child{background:var(--ink);color:var(--bg)}
 @media(max-width:800px){.safety{grid-template-columns:minmax(0,1fr)}}
 
-.measure{background:var(--soft)}
+.measure{background:radial-gradient(50% 80% at 100% 0%,rgba(255,138,31,.20),transparent 70%),radial-gradient(40% 70% at 0% 100%,rgba(255,45,85,.14),transparent 70%),var(--soft)}
 .rows{display:grid;gap:28px}
 .row{display:grid;grid-template-columns:180px minmax(0,1fr);gap:24px;align-items:center}
 .row>b{font-weight:800;text-transform:uppercase;font-size:15px}
@@ -139,7 +144,7 @@ ol.steps li::before{content:counter(s);font-weight:900;font-size:22px;line-heigh
 .docs a+a{padding-left:24px;border-left:1.5px solid var(--line)}
 .docs a b{display:block;font-weight:900;font-stretch:112%;text-transform:uppercase;font-size:clamp(24px,2.6vw,34px);line-height:1.05;margin-bottom:10px}
 .docs a span{color:var(--mute);font-size:16px}
-.docs a:hover b{color:var(--accent)}
+.docs a:hover b{background:linear-gradient(100deg,#ff2d55,#ff8a1f);-webkit-background-clip:text;background-clip:text;color:transparent}
 @media(max-width:760px){.docs{grid-template-columns:minmax(0,1fr)}.docs a+a{padding-left:0;border-left:0}}
 
 footer{background:var(--ink);color:var(--bg);padding:clamp(40px,6vw,80px) max(5vw,16px) 32px}
@@ -171,7 +176,7 @@ footer .by a:hover{color:#ff8a1f}
 
 <header class="band hero" id="top">
   <div class="wrap">
-    <h1><span>Bash is all</span><span>it needs.</span></h1>
+    <h1><span>Bash is all</span><span>it needs<span class="grad" style="display:inline">.</span></span></h1>
     <div class="lede">
       <p>flash is a coding agent that gives the model one tool, <code>bash</code>, a short prompt, and a transcript it can edit to manage its own context. Everything else is up to the model. One Rust binary that starts in 5&nbsp;ms.</p>
       <div class="cta">
@@ -384,10 +389,15 @@ flash doctor</pre>
   // a few sparkles per band: [left %, top %, size px, colour, seconds, delay]
   const warm = '#ff3b1f', pink = '#ff2d55', sun = '#ff8a1f', white = '#ffffff';
   const sky = {
-    '.hero': [[86, 12, 48, warm, 3.2, 0], [74, 34, 22, sun, 2.6, .8], [94, 44, 28, pink, 3.8, 1.6], [62, 9, 16, sun, 2.9, 2.1], [80, 62, 18, warm, 3.4, .4], [52, 80, 12, pink, 2.4, 1.2]],
-    '.stage': [[4, 12, 22, white, 3, .5], [95, 20, 16, white, 2.6, 1.4], [92, 82, 26, white, 3.6, 0], [6, 76, 12, white, 2.8, 2]],
-    '.inv': [[92, 10, 34, sun, 3.4, .3], [80, 24, 16, white, 2.7, 1.5], [4, 88, 24, pink, 3.1, .9]],
-    'footer': [[90, 16, 40, sun, 3.3, .6], [76, 38, 18, white, 2.5, 1.8], [96, 60, 24, pink, 3.7, 1.1]]
+    '.hero': [[86, 12, 52, warm, 3.2, 0], [74, 34, 24, sun, 2.6, .8], [94, 44, 32, pink, 3.8, 1.6], [62, 9, 16, sun, 2.9, 2.1], [80, 62, 20, warm, 3.4, .4], [52, 80, 12, pink, 2.4, 1.2], [68, 52, 14, pink, 3.1, 2.6], [97, 20, 14, sun, 2.7, .2], [44, 6, 10, warm, 3.5, 1.9], [90, 80, 26, sun, 3, 1]],
+    '.stage': [[4, 12, 26, white, 3, .5], [95, 20, 18, white, 2.6, 1.4], [92, 82, 30, white, 3.6, 0], [6, 76, 14, white, 2.8, 2], [2, 45, 10, white, 2.4, 1], [97, 52, 12, white, 3.2, .7]],
+    '.facts': [[23, 20, 14, warm, 3, .4], [72, 70, 12, pink, 2.6, 1.6]],
+    '#install': [[96, 8, 28, sun, 3.3, .2], [44, 14, 12, pink, 2.7, 1.3], [98, 70, 16, warm, 3, 2]],
+    '.inv': [[92, 10, 38, sun, 3.4, .3], [80, 24, 16, white, 2.7, 1.5], [4, 88, 26, pink, 3.1, .9], [60, 6, 12, white, 2.5, 2.2], [97, 60, 14, pink, 3.6, 1.1]],
+    '#safety': [[95, 12, 26, warm, 3.2, .6], [3, 90, 14, sun, 2.8, 1.7]],
+    '.measure': [[93, 10, 30, sun, 3.5, .1], [60, 6, 12, pink, 2.6, 1.4], [97, 88, 16, warm, 3, 2.3]],
+    '#commands': [[96, 10, 24, pink, 3.1, .5], [2, 94, 16, sun, 2.9, 1.8]],
+    'footer': [[90, 16, 44, sun, 3.3, .6], [76, 38, 20, white, 2.5, 1.8], [96, 60, 26, pink, 3.7, 1.1], [60, 10, 14, warm, 2.8, 2.4], [84, 80, 12, white, 3.2, .3]]
   };
   const shape = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 0C12.9 7.1 16.9 11.1 24 12C16.9 12.9 12.9 16.9 12 24C11.1 16.9 7.1 12.9 0 12C7.1 11.1 11.1 7.1 12 0Z"/></svg>';
   for (const [sel, stars] of Object.entries(sky)) {
