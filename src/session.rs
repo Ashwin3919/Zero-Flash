@@ -294,6 +294,21 @@ impl Session {
         }
     }
 
+    /// The person's own latest messages (at most `n`, oldest first), from the journal: what they typed, without
+    /// shared command output or anything a model wrote.
+    pub fn person_messages(&self, n: usize) -> Vec<String> {
+        let raw = std::fs::read_to_string(self.log_dir.join("journal.jsonl")).unwrap_or_default();
+        let mut all: Vec<String> = raw
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|r| r["kind"] == "user" && r["context_only"] != json!(true))
+            .filter_map(|r| r["text"].as_str().map(String::from))
+            .collect();
+        let skip = all.len().saturating_sub(n);
+        all.drain(..skip);
+        all
+    }
+
     pub fn log(&self, msg: &str) {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(self.log_dir.join("harness.log")) {
             let _ = writeln!(f, "{} {msg}", local_stamp("%H:%M:%S"));

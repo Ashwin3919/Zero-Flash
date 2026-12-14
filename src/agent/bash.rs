@@ -1,7 +1,7 @@
 //! One bash call: the permission gate (rules, then the person), the pre_bash hook, the sandboxed run, the
 //! post_bash hook, and the journal.
 
-use super::{Agent, Interrupted};
+use super::{Agent, Fail, Interrupted};
 use crate::hooks;
 use crate::session::Meta;
 use crate::tool::{self, BashError};
@@ -9,6 +9,52 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 impl Agent {
+    /// A soft approval question: the judge answers it (allowed, or ask the person with its reason), or, when it is
+    /// off, the person does.
+    fn judge(&mut self, cmd: &str, why: &str) -> Result<crate::permissions::Check, Interrupted> {
+        use crate::judge::{self, Verdict};
+        use crate::permissions::Check;
+        if !judge::enabled(&self.cfg) {
+            return Ok(Check::Ask(why.into()));
+        }
+        let cfg = judge::judge_cfg(&self.cfg);
+        let model = cfg.model();
+        let verdict = match self.judged.get(cmd) {
+            Some((true, reason)) => Verdict::Allow(reason.clone()),
+            Some((false, reason)) => Verdict::Ask(reason.clone()),
+            None => {
+                let text = judge::request(&self.cfg.workdir(), &self.session.person_messages(3), cmd, why);
+                let items = vec![self.provider.user(&text)];
+                let v = match self.call_once(&cfg, judge::PROMPT, Some(&items), &[], "judge") {
+                    Ok((r, latency)) => {
+                        self.account(&r, latency, "judge", &cfg);
+                        let (_, _, answer) = self.provider.digest(&r, false);
+                        judge::parse(&answer)
+                    }
+                    Err(Fail::Cancelled) => return Err(Interrupted),
+                    Err(Fail::Model(e)) => {
+                        let first: String = e.text().lines().next().unwrap_or("").chars().take(100).collect();
+                        Verdict::Ask(format!("the check could not run ({first})"))
+                    }
+                };
+                let (allowed, reason) = match &v {
+                    Verdict::Allow(r) => (true, r.clone()),
+                    Verdict::Ask(r) => (false, r.clone()),
+                };
+                self.session.journal("judged", json!({"command": cmd, "flagged": why, "allowed": allowed, "reason": reason, "model": model}));
+                self.judged.insert(cmd.to_string(), (allowed, reason));
+                v
+            }
+        };
+        Ok(match verdict {
+            Verdict::Allow(reason) => {
+                self.ui.info(&format!("✓ allowed by {model}: {reason}"));
+                Check::Allowed
+            }
+            Verdict::Ask(reason) => Check::Ask(format!("{why} · {model}: {reason}")),
+        })
+    }
+
     pub(super) fn run_bash(&mut self, args: &Value, k: usize) -> Result<String, Interrupted> {
         let outfile = self.session.out_dir.join(format!("t{:03}_c{k}.txt", self.session.n(Meta::Turn)));
         let cmd = args["command"].as_str().unwrap_or("").to_string();
@@ -19,14 +65,19 @@ impl Agent {
         // to one leaves it unapproved, so it is not used
         let mut prompt_edit = false;
         let prompts_before = crate::prompts::fingerprint(&workdir);
-        match crate::permissions::check(&self.cfg, &cmd, &workdir, &self.session_allow) {
+        let mut check = crate::permissions::check(&self.cfg, &cmd, &workdir, &self.session_allow);
+        if let crate::permissions::Check::Judge(why) = &check {
+            let why = why.clone();
+            check = self.judge(&cmd, &why)?;
+        }
+        match check {
             crate::permissions::Check::Allowed => {}
             crate::permissions::Check::Denied(why) => {
                 self.session.journal("tool_blocked", json!({"reason": why}));
                 self.ui.tool_end(1, 0.0, false, &format!("refused: {why}"));
                 return Ok(format!("bash: refused: this command {why}; nothing was run"));
             }
-            crate::permissions::Check::Ask(why) => {
+            crate::permissions::Check::Ask(why) | crate::permissions::Check::Judge(why) => {
                 let answer = match self.approver.as_mut() {
                     Some(ask) => ask(&cmd, &why),
                     None => crate::permissions::Approval::Deny,

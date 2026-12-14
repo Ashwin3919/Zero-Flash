@@ -55,6 +55,8 @@ pub struct Agent {
     plan_mode: bool,
     /// The main model failed during this message: calls go to `backup_model` until the next one.
     on_backup: bool,
+    /// The judge's verdicts in this session, by exact command: (allowed, reason).
+    judged: std::collections::HashMap<String, (bool, String)>,
 }
 
 impl Agent {
@@ -69,7 +71,8 @@ impl Agent {
         let user = std::env::var("USER").unwrap_or_else(|_| "the current user".into());
         let trace = Trace::new(&s.dir);
         Ok(Agent { session: s, cfg, items: vec![], provider, prompt, notes: vec![], user, cancel, ui, trace, approver: None,
-                   session_allow: vec![], inbox: Arc::new(std::sync::Mutex::new(vec![])), plan_mode: false, on_backup: false })
+                   session_allow: vec![], inbox: Arc::new(std::sync::Mutex::new(vec![])), plan_mode: false, on_backup: false,
+                   judged: Default::default() })
     }
 
     // ---- what front ends may see and set ------------------------------------------------------------------ //

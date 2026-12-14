@@ -83,7 +83,10 @@ repository, or changes any other way, is not used until you run `/prompt trust` 
 flash runs real commands with your permissions.
 
 - **Permissions.** By default (`auto`) it asks before risky commands such as `rm`, `git push` or `sudo`.
-  `ask` asks before anything that is not read-only. `yolo` never asks.
+  `ask` asks before anything that is not read-only. `yolo` never asks. Lower-risk questions (deleting build output
+  inside the folder, say) first go to your cheap model, which runs the command when it plainly serves what you asked
+  and asks you otherwise; `sudo`, pushes, publishing and deletes outside the folder always ask you.
+  `"permissions_judge": false` turns that off.
 - **Sandbox** (off by default). `--sandbox workspace-write` limits writes to the working folder;
   `--sandbox read-only` blocks them. Uses Seatbelt on macOS and bubblewrap on Linux.
 - **Undo.** Before each message flash snapshots the folder into a private git repository, so `/undo` can put
