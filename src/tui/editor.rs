@@ -85,10 +85,18 @@ impl Editor {
     }
 
     /// Enter: send the message (a selected /command completes first); a trailing backslash continues it instead.
+    /// While the menu shows @paths, Enter puts the selected one in the message and does not send it yet.
     fn enter(&mut self, p: &mut Pane, working: bool) -> Input {
         if !p.popup.is_empty() && p.input.first() == Some(&'/') && !p.input.contains(&' ') {
             let choice = p.popup[p.popup_sel].0.clone();
             p.input = choice.chars().collect();
+        } else if let Some((choice, _)) = p.popup.get(p.popup_sel).cloned() {
+            let before: String = p.input[..p.cursor].iter().collect();
+            let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
+            if word.starts_with('@') && word != choice.as_str() {
+                self.accept(p);
+                return Input::None;
+            }
         }
         let text: String = p.input.iter().collect();
         if text.ends_with('\\') && !working {
@@ -299,4 +307,41 @@ pub(super) fn line_start(input: &[char], cursor: usize) -> usize {
 }
 pub(super) fn line_end(input: &[char], cursor: usize) -> usize {
     input[cursor..].iter().position(|&c| c == '\n').map(|i| cursor + i).unwrap_or(input.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane(text: &str, popup: &[&str]) -> Pane {
+        Pane {
+            input: text.chars().collect(),
+            cursor: text.chars().count(),
+            popup: popup.iter().map(|c| (c.to_string(), String::new())).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn enter_takes_the_selected_path_and_does_not_send() {
+        let mut e = Editor::new(vec![], Box::new(|_| vec![]));
+        let mut p = pane("need help with @", &["@Cargo.toml", "@src/"]);
+        p.popup_sel = 0;
+        assert!(matches!(e.enter(&mut p, false), Input::None), "a bare @ is not sent");
+        assert_eq!(p.input.iter().collect::<String>(), "need help with @Cargo.toml ");
+        assert!(p.popup.is_empty());
+        let mut p = pane("look at @sr", &["@src/"]);
+        assert!(matches!(e.enter(&mut p, false), Input::None));
+        assert_eq!(p.input.iter().collect::<String>(), "look at @src/", "a folder stays open to pick inside it");
+        let mut p = pane("read @Cargo.toml", &["@Cargo.toml"]);
+        match e.enter(&mut p, false) {
+            Input::Submit(t) => assert_eq!(t, "read @Cargo.toml", "a path typed in full is sent"),
+            _ => panic!("not sent"),
+        }
+        let mut p = pane("/di", &["/diff"]);
+        match e.enter(&mut p, false) {
+            Input::Submit(t) => assert_eq!(t, "/diff"),
+            _ => panic!("the command did not run"),
+        }
+    }
 }
