@@ -1,5 +1,7 @@
 # flash
 
+**[Website](https://ashwin3919.github.io/Zero-Flash/)** · [Install](#install) · [Use](#use) · [Docs](#docs) · [Reference](docs/REFERENCE.md) · [Comparison](docs/COMPARISON.md)
+
 A small, fast coding agent for the terminal, written in Rust.
 
 The model gets one tool (`bash`), a short prompt, and a transcript file it can edit to manage its own context.
@@ -94,6 +96,7 @@ flash runs real commands with your permissions.
 
 ## Docs
 
+- [Website](https://ashwin3919.github.io/Zero-Flash/): what flash is, how to install it, and the main commands on one page
 - [Reference](docs/REFERENCE.md): every chat command, CLI command, config key, and how to add skills, MCP servers and hooks
 - [Architecture](docs/ARCHITECTURE.md): how flash works inside, for people changing the code
 - [Comparison](docs/COMPARISON.md): flash and Claude Code on the same model and tasks: speed, tokens, cost, quality
