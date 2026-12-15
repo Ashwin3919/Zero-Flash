@@ -271,6 +271,7 @@ impl TurnView for Classic {
                 }
             }
             Some(Key::Enter) if !self.typed.trim().is_empty() => {
+                eprintln!();
                 let msg = std::mem::take(&mut self.typed).trim().to_string();
                 match w.queue(msg.clone()) {
                     Queued::Later => crate::out!("\x1b[2m↳ {msg} runs when this turn ends (Esc stops it now)\x1b[0m"),
@@ -278,15 +279,15 @@ impl TurnView for Classic {
                     Queued::Aside => crate::out!("\x1b[2m↳ asking on the side; the answer shows here when it is ready\x1b[0m"),
                 }
             }
+            // The terminal does not echo in key mode, so show what is typed ourselves.
             Some(Key::Char(c)) => {
                 if self.typed.is_empty() {
-                    eprintln!("\x1b[2m(typing a message for the model; Enter queues it, Esc stops the turn)\x1b[0m");
+                    eprint!("\n\x1b[2m(typing a message for the model; Enter queues it, Esc stops the turn)\n› \x1b[0m");
                 }
                 self.typed.push(c);
+                eprint!("\x1b[2m{c}\x1b[0m");
             }
-            Some(Key::Backspace) => {
-                self.typed.pop();
-            }
+            Some(Key::Backspace) if self.typed.pop().is_some() => eprint!("\x08 \x08"),
             _ => {}
         }
     }
@@ -313,7 +314,9 @@ fn ask_classic(cmd: &str, why: &str, workdir: &Path) -> Approval {
                 return Approval::Deny;
             }
             None if unsafe { libc::isatty(0) } != 1 => return Approval::Deny,
-            _ => {}
+            None => {}
+            // Any other key: say again what is wanted, so a question that scrolled away is not mistaken for a hang.
+            _ => eprint!("\n\x1b[33mwaiting for your answer:\x1b[0m [y] yes   [a] always allow `{prefix}`   [n] no : "),
         }
     }
 }
