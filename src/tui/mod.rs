@@ -71,6 +71,11 @@ struct Pane {
     running_dir: Option<PathBuf>,
     drawn: usize,
     cursor_row: usize,
+    /// How the live area was last drawn: each line's width, the cursor's column, and the screen width then.
+    /// A narrower window re-wraps those lines onto more rows, and `erase` has to go up that many.
+    widths: Vec<usize>,
+    cursor_col: usize,
+    drawn_cols: usize,
     frame: usize,
     partial: String,
     /// The selected subagent row (↓ in an empty input), to open with Enter.
@@ -107,11 +112,14 @@ pub fn start(running_dir: Option<PathBuf>) -> std::io::Result<()> {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // Only the main thread's panic ends the chat. A panic on a worker or helper thread is reported where it
-        // is joined; taking the pane down for it would leave the chat running with no input box.
+        // is joined; taking the pane down for it would leave the chat running with no input box. Its message goes
+        // above the live area, since a raw write would land on top of the input box.
         if std::thread::current().name() == Some("main") {
             stop();
+            prev(info);
+        } else if !note_above(&format!("flash: a background task failed: {info}")) {
+            prev(info);
         }
-        prev(info);
     }));
     *screen() = Some(Pane { running_dir, ..Default::default() });
     redraw();
@@ -134,6 +142,23 @@ pub fn stop() {
     let _ = terminal::disable_raw_mode();
 }
 
+/// For the panic hook: a line above the live area, without waiting for the screen (the panicking thread may hold
+/// it). False when the screen is busy or off.
+fn note_above(s: &str) -> bool {
+    let mut g = match SCREEN.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    let Some(p) = g.as_mut() else { return false };
+    let mut out = std::io::stdout();
+    erase(p, &mut out);
+    let _ = write!(out, "\x1b[33m{}\x1b[0m\r\n", s.replace('\n', "\r\n"));
+    draw(p, &mut out);
+    let _ = out.flush();
+    true
+}
+
 /// Off for a while (an editor takes the terminal), then `resume`.
 pub fn suspend() -> Option<PathBuf> {
     let dir = screen().as_ref().and_then(|p| p.running_dir.clone());
@@ -147,8 +172,9 @@ pub fn resume(dir: Option<PathBuf>) {
 
 fn erase(p: &mut Pane, out: &mut impl Write) {
     if p.drawn > 0 {
-        if p.cursor_row > 0 {
-            let _ = queue!(out, MoveUp(p.cursor_row as u16));
+        let up = rows_above_cursor(p, cols());
+        if up > 0 {
+            let _ = queue!(out, MoveUp(up as u16));
         }
         let _ = queue!(out, MoveToColumn(0), Clear(ClearType::FromCursorDown));
     }
@@ -171,6 +197,19 @@ fn draw(p: &mut Pane, out: &mut impl Write) {
     let _ = queue!(out, MoveToColumn(ccol as u16));
     p.drawn = lines.len();
     p.cursor_row = crow;
+    p.widths = lines.iter().map(|l| width(l)).collect();
+    p.cursor_col = ccol;
+    p.drawn_cols = cols();
+}
+
+/// Rows from the top of the live area down to the cursor. When the window got narrower since the last draw,
+/// the terminal wrapped each line that no longer fits onto more rows (and the cursor with it).
+fn rows_above_cursor(p: &Pane, now: usize) -> usize {
+    if now == 0 || now >= p.drawn_cols {
+        return p.cursor_row;
+    }
+    let rows = |w: usize| w.max(1).div_ceil(now);
+    p.widths.iter().take(p.cursor_row).map(|&w| rows(w)).sum::<usize>() + p.cursor_col / now
 }
 
 pub fn redraw() {
@@ -588,5 +627,31 @@ mod pick_tests {
         assert_eq!(step(&all, 4, 12), 4, "page down stops at the last item");
         let f = shown_items(&items, "o");
         assert!(f.iter().all(|(_, s)| !s.starts_with(HEADING)), "a filter hides headings: {f:?}");
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    fn drawn(widths: &[usize], cursor_row: usize, cursor_col: usize, cols: usize) -> Pane {
+        Pane { widths: widths.to_vec(), drawn: widths.len(), cursor_row, cursor_col, drawn_cols: cols, ..Default::default() }
+    }
+
+    #[test]
+    fn same_or_wider_window_goes_up_the_drawn_rows() {
+        let p = drawn(&[79, 40, 79], 2, 10, 80);
+        assert_eq!(rows_above_cursor(&p, 80), 2);
+        assert_eq!(rows_above_cursor(&p, 120), 2);
+    }
+
+    #[test]
+    fn narrower_window_counts_the_rewrapped_rows() {
+        // at 40 columns: 79 wide takes 2 rows, 40 takes 1, and the cursor at column 50 sits on its line's 2nd row
+        let p = drawn(&[79, 40, 79], 2, 50, 80);
+        assert_eq!(rows_above_cursor(&p, 40), 2 + 1 + 1);
+        // an empty line still takes a row
+        let p = drawn(&[0, 0], 1, 0, 80);
+        assert_eq!(rows_above_cursor(&p, 40), 1);
     }
 }

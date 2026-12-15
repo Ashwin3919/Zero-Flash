@@ -611,7 +611,7 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         Ok(code)
     }
 
-    /// The files this message changed, as a short coloured diff (config "show_diffs": false turns it off).
+    /// The files this message changed, on one line (config "show_diffs": false turns it off).
     fn show_turn_diff(&self) {
         if !self.agent.cfg.bool("show_diffs", true) {
             return;
@@ -623,26 +623,10 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         if changes.is_empty() {
             return;
         }
-        let list: Vec<String> = changes.iter().map(|c| format!("{} {}", c.status, c.path)).collect();
-        crate::out!("{}", self.agent.ui.accent(&format!("changed: {}", list.join(", "))));
+        // One line, not the diff itself: the reply above often ends with something for the user to do, and a long
+        // diff after it pushes that out of sight. /diff shows the lines.
         let diff = snaps.diff_since(&commit, None).unwrap_or_default();
-        let lines: Vec<&str> = diff.lines().filter(|l| !l.starts_with("diff --git") && !l.starts_with("index ")).collect();
-        for l in lines.iter().take(40) {
-            crate::out!("{}", self.paint_diff(l));
-        }
-        if lines.len() > 40 {
-            self.say(&format!("… {} more lines (/diff shows all, /undo puts the files back)", lines.len() - 40));
-        }
-    }
-
-    fn paint_diff(&self, l: &str) -> String {
-        if l.starts_with('+') && !l.starts_with("+++") {
-            format!("\x1b[32m{l}\x1b[0m")
-        } else if l.starts_with('-') && !l.starts_with("---") {
-            format!("\x1b[31m{l}\x1b[0m")
-        } else {
-            self.agent.ui.dim(l)
-        }
+        crate::out!("{}", self.agent.ui.accent(&changed_line(&changes, &diff)));
     }
 
     /// `!command`: run it here and put its output in the model's context (no turn starts).
@@ -722,3 +706,65 @@ fn save_history(h: &[String]) {
     let _ = std::fs::write(crate::config::flash_home().join("history"), format!("#V2\n{body}"));
 }
 
+/// After a reply: which files changed and by how much, on one line.
+/// "changed 2 files: src/a.rs +9 −5, notes.md (new) +3 · /diff shows them, /undo puts them back"
+fn changed_line(changes: &[crate::snapshots::Change], diff: &str) -> String {
+    let mut counts: Vec<(String, usize, usize)> = vec![];
+    for l in diff.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git a/") {
+            let path = rest.split_once(" b/").map(|(a, _)| a).unwrap_or(rest);
+            counts.push((path.to_string(), 0, 0));
+        } else if let Some(c) = counts.last_mut() {
+            if l.starts_with('+') && !l.starts_with("+++") {
+                c.1 += 1;
+            } else if l.starts_with('-') && !l.starts_with("---") {
+                c.2 += 1;
+            }
+        }
+    }
+    const SHOWN: usize = 6;
+    let mut parts: Vec<String> = changes.iter().take(SHOWN).map(|ch| {
+        let (add, del) = counts.iter().find(|c| c.0 == ch.path).map(|c| (c.1, c.2)).unwrap_or((0, 0));
+        let tag = match ch.status { 'A' => " (new)", 'D' => " (deleted)", _ => "" };
+        let mut s = format!("{}{tag}", ch.path);
+        if add > 0 {
+            s += &format!(" +{add}");
+        }
+        if del > 0 {
+            s += &format!(" −{del}");
+        }
+        s
+    }).collect();
+    if changes.len() > SHOWN {
+        parts.push(format!("and {} more", changes.len() - SHOWN));
+    }
+    let files = if changes.len() == 1 { "1 file".to_string() } else { format!("{} files", changes.len()) };
+    format!("changed {files}: {} · /diff shows them, /undo puts them back", parts.join(", "))
+}
+
+#[cfg(test)]
+mod changed_line_tests {
+    use super::changed_line;
+    use crate::snapshots::Change;
+
+    #[test]
+    fn one_line_with_counts_per_file() {
+        let changes = vec![
+            Change { status: 'M', path: "src/a.rs".into() },
+            Change { status: 'A', path: "notes.md".into() },
+        ];
+        let diff = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n+more\n\
+                    diff --git a/notes.md b/notes.md\nnew file mode 100644\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+hi\n";
+        let line = changed_line(&changes, diff);
+        assert_eq!(line, "changed 2 files: src/a.rs +2 −1, notes.md (new) +1 · /diff shows them, /undo puts them back");
+        assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn many_files_are_cut_short() {
+        let changes: Vec<Change> = (0..9).map(|i| Change { status: 'M', path: format!("f{i}") }).collect();
+        let line = changed_line(&changes, "");
+        assert!(line.starts_with("changed 9 files: f0, f1"));
+        assert!(line.contains("and 3 more"));
+    }
+}
