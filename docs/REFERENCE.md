@@ -267,7 +267,7 @@ resume. Command-line flags win over both.
 | `sandbox` | `off` | `off`, `workspace-write`, `read-only` |
 | `sandbox_network` | `true` | network inside the sandbox |
 | `snapshots` | `true` | per-message snapshots for `/undo` |
-| `show_diffs` | `true` | diff after each turn in chat |
+| `show_diffs` | `true` | one line after each turn in chat: the files changed, with lines added and removed (`/diff` shows the diff) |
 | `ui` | interface | `classic` for the plain line-by-line chat |
 | `backup_model` | none | used for the rest of a message when the main model is down, overloaded, rate-limited or unknown |
 | `chore_model` | none | cheaper model for compaction, `/commit`, subagents |
