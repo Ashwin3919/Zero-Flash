@@ -41,7 +41,7 @@ Any setting can be overridden per run: `flash -m MODEL --provider P --api-base U
 | `flash gc [--older-than DAYS] [--dry-run]` | remove orphan traces, stale snapshots, old sessions |
 | `flash update` | pull and reinstall from the folder flash was built from |
 | `flash sub "QUESTION" [--write]` | a helper agent (the model uses this); read-only unless `--write` |
-| `flash mcp list\|add\|remove\|tools\|call` | manage MCP servers |
+| `flash mcp list\|add\|remove\|login\|logout\|tools\|call` | manage MCP servers; `login` signs in to one with the browser |
 | `flash acp` | Agent Client Protocol over stdio, for editors such as Zed |
 | `flash prompt [show\|path [--global]\|print]` | where the system prompt of a new session here comes from, the path of this folder's (or your) prompt file, or the prompt itself |
 | `flash web [--port N] [--no-open]` | the chat in a browser, on 127.0.0.1 with a one-time token; it also prints a `#settings` link that opens the settings page (service, API key, models, effort, permissions, sandbox, and a connection test), which saves to `~/.flash/config.json` like `flash setup` |
@@ -215,9 +215,19 @@ description: How to cut a release of this project
 
 ```bash
 flash mcp add files -- npx -y @modelcontextprotocol/server-filesystem /tmp
-flash mcp add docs --url https://example.com/mcp --header "Authorization=Bearer ${TOKEN}"
+flash mcp add docs --url https://example.com/mcp --token '${DOCS_TOKEN}'   # a token (here read from the environment)
+flash mcp add linear --url https://mcp.linear.app/mcp                     # a server you sign in to...
+flash mcp login linear                                                    # ...with the browser (OAuth)
 flash mcp tools files
 ```
+
+A server reached by URL takes either a token (`--token T`, or any header with `--header "K=V"`) or a browser
+sign-in. `flash mcp add` tells you when a server asks for a sign-in; `flash mcp login NAME` finds where the server
+signs people in, registers flash there, and opens the browser. The tokens are kept in `~/.flash/mcp-auth.json` and
+renewed on their own; when that stops working, flash says to run `flash mcp login NAME` again. `flash mcp logout NAME`
+forgets them, and `flash mcp list` shows which servers use a token and which are signed in. A server that gives out
+client ids itself takes one in its config entry: `"oauth": {"client_id": "...", "client_secret": "...", "scope": "...",
+"callback_port": 8765}`. `$BROWSER`, when set, opens the sign-in page.
 
 **Hooks** (only in `~/.flash/config.json`). Each gets a JSON event on stdin. A non-zero exit from `pre_bash` blocks
 the command, and its output is the reason the model sees.
@@ -286,6 +296,7 @@ resume. Command-line flags win over both.
 ~/.flash/
   config.json        your defaults, hooks, MCP servers, remembered permissions
   keys.json          API keys saved by setup, by name (mode 600)
+  mcp-auth.json      MCP sign-ins from `flash mcp login` (mode 600)
   AGENTS.md          your instructions for every session
   skills/            your skills
   history            chat input history

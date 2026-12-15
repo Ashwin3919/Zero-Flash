@@ -18,6 +18,7 @@ rustyline = "14.0"
 tiny_http = "0.12"
 crossterm = "0.28"
 unicode-width = "0.1"
+url = "2.5"
 serde = "1.0"
 serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2 = "0.10"
