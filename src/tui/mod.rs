@@ -76,6 +76,9 @@ struct Pane {
     widths: Vec<usize>,
     cursor_col: usize,
     drawn_cols: usize,
+    /// The lines last drawn: a redraw that would draw the same again writes nothing (an idle chat redrew
+    /// itself ten times a second, which flickers in a terminal left in the background).
+    shown: Vec<String>,
     frame: usize,
     partial: String,
     /// The selected subagent row (↓ in an empty input), to open with Enter.
@@ -183,7 +186,11 @@ fn erase(p: &mut Pane, out: &mut impl Write) {
 }
 
 fn draw(p: &mut Pane, out: &mut impl Write) {
-    let (lines, crow, ccol) = render(p, cols());
+    let frame = render(p, cols());
+    draw_frame(p, out, frame);
+}
+
+fn draw_frame(p: &mut Pane, out: &mut impl Write, (lines, crow, ccol): (Vec<String>, usize, usize)) {
     for (i, l) in lines.iter().enumerate() {
         let _ = write!(out, "{l}");
         if i + 1 < lines.len() {
@@ -200,6 +207,12 @@ fn draw(p: &mut Pane, out: &mut impl Write) {
     p.widths = lines.iter().map(|l| width(l)).collect();
     p.cursor_col = ccol;
     p.drawn_cols = cols();
+    p.shown = lines;
+}
+
+/// Whether drawing `frame` now would only repeat what is on the screen.
+fn unchanged(p: &Pane, frame: &(Vec<String>, usize, usize), cols: usize) -> bool {
+    p.drawn > 0 && p.drawn_cols == cols && p.shown == frame.0 && (p.cursor_row, p.cursor_col) == (frame.1, frame.2)
 }
 
 /// Rows from the top of the live area down to the cursor. When the window got narrower since the last draw,
@@ -215,10 +228,15 @@ fn rows_above_cursor(p: &Pane, now: usize) -> usize {
 pub fn redraw() {
     let mut g = screen();
     if let Some(p) = g.as_mut() {
+        let cols = cols();
+        let frame = render(p, cols);
+        if unchanged(p, &frame, cols) {
+            return;
+        }
         let mut out = std::io::stdout();
         let _ = queue!(out, crossterm::cursor::Hide);
         erase(p, &mut out);
-        draw(p, &mut out);
+        draw_frame(p, &mut out, frame);
         let _ = queue!(out, crossterm::cursor::Show);
         let _ = out.flush();
     }
@@ -653,5 +671,34 @@ mod resize_tests {
         // an empty line still takes a row
         let p = drawn(&[0, 0], 1, 0, 80);
         assert_eq!(rows_above_cursor(&p, 40), 1);
+    }
+}
+
+#[cfg(test)]
+mod redraw_tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_screen_is_not_drawn_again() {
+        let mut p = Pane::default();
+        let mut out = Vec::new();
+        draw(&mut p, &mut out);
+        let cols = p.drawn_cols;
+        assert!(unchanged(&p, &render(&p, cols), cols), "nothing changed: nothing to write");
+        p.frame += 1;
+        assert!(unchanged(&p, &render(&p, cols), cols), "the frame counter alone does not show when idle");
+        p.input = "hi".chars().collect();
+        p.cursor = 2;
+        assert!(!unchanged(&p, &render(&p, cols), cols), "typing shows");
+        p.input.clear();
+        p.cursor = 0;
+        p.working = Some(Instant::now());
+        let a = render(&p, cols);
+        p.frame += 1;
+        assert_ne!(a.0, render(&p, cols).0, "while working the spinner still moves");
+        p.working = None;
+        assert!(!unchanged(&p, &render(&p, cols + 10), cols + 10), "a resized window is drawn again");
+        p.drawn = 0;
+        assert!(!unchanged(&p, &render(&p, cols), cols), "after Ctrl+L (nothing drawn) it is drawn again");
     }
 }
