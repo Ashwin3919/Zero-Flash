@@ -89,6 +89,7 @@ pub fn find_images(text: &str, workdir: &Path) -> Vec<PathBuf> {
     }
     for t in tokens {
         let t = t.trim_end_matches([',', '.', ')', ';', '?', '!', ':', '"', '\'']);
+        let t = t.strip_prefix('@').unwrap_or(t); // picked with @ in the menu
         let low = t.to_lowercase();
         if !["png", "jpg", "jpeg", "gif", "webp"].iter().any(|e| low.ends_with(&format!(".{e}"))) {
             continue;
@@ -130,5 +131,6 @@ mod tests {
         let msg = format!("look at {}/my\\ dir/shot\\ one.png and what is a.jpg? not b.png", d.display());
         let found = find_images(&msg, &d);
         assert_eq!(found, vec![d.join("my dir/shot one.png"), d.join("a.jpg")]);
+        assert_eq!(find_images("see @a.jpg", &d), vec![d.join("a.jpg")], "an image picked with @ is attached");
     }
 }
