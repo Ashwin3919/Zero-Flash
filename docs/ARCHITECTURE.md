@@ -103,6 +103,7 @@ Process model:
 | `trace.rs` | request/response records under `~/.flash/trace/` |
 | `meter.rs` | the cost the service reports (flash keeps no price list), number formatting |
 | `mcp.rs` | MCP client (stdio, HTTP), `flash mcp` |
+| `mcp/auth.rs` | MCP OAuth sign-in: discovery, client registration, PKCE in the browser, token renewal |
 | `commands.rs` | sessions, trace, stats, models, doctor, check, gc, update, export |
 | `repl.rs` | chat: start-up, both input loops, context view, rewind, goal, subtasks, diffs, `!command` |
 | `repl/slash.rs` | the slash-command registry (`COMMANDS`: name, aliases, group, help, arguments, handler) and one handler each |

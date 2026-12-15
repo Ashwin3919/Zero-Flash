@@ -49,7 +49,7 @@ COMMANDS:
     update                                 rebuild and reinstall flash from its source
     config [list|keys|get|set|unset]       read or change ~/.flash/config.json (flash may change safe keys itself)
     prompt [show|path [--global]|print]    where the system prompt comes from: this folder's, yours, or built in
-    mcp [list|add|remove|tools|call]       MCP servers (the model reaches them through bash)
+    mcp [list|add|remove|login|tools|call] MCP servers (the model reaches them through bash)
     acp                                    Agent Client Protocol over stdio, for editors
     web [--port N] [--no-open]             the chat in a browser page (this machine only)
 

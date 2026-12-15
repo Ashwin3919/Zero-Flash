@@ -3,6 +3,10 @@
 //! `flash mcp add|remove|list`. Servers live in ~/.flash/config.json under "mcp_servers":
 //!   {"files": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"], "env": {}},
 //!    "docs":  {"url": "https://example.com/mcp", "headers": {"Authorization": "Bearer ${TOKEN}"}}}
+//! A server reached by URL either takes a token (`--token` or a header, as "docs" above) or signs you in with the
+//! browser (OAuth): `flash mcp login NAME`, see auth.rs.
+
+mod auth;
 
 use crate::config::{flash_home, read_object};
 use anyhow::{anyhow, bail, Result};
@@ -56,7 +60,17 @@ fn describe(spec: &Value) -> String {
 
 enum Transport {
     Stdio { child: Child, stdin: ChildStdin, rx: Receiver<Option<Value>>, stderr: std::sync::Arc<std::sync::Mutex<Vec<String>>> },
-    Http { url: String, headers: Vec<(String, String)>, session: Option<String>, version: Option<String>, inbox: Vec<Value> },
+    /// `sent`: the kind of credential sent, "oauth" (a saved sign-in) or "token" (a header from config.json).
+    Http { url: String, headers: Vec<(String, String)>, session: Option<String>, version: Option<String>, inbox: Vec<Value>, sent: Option<&'static str> },
+}
+
+fn has_auth(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+}
+
+fn set_bearer(headers: &mut Vec<(String, String)>, token: &str) {
+    headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+    headers.push(("Authorization".into(), format!("Bearer {token}")));
 }
 
 pub struct Client {
@@ -67,8 +81,15 @@ pub struct Client {
 impl Client {
     pub fn open(spec: &Value) -> Result<Client> {
         let t = if let Some(url) = spec["url"].as_str() {
-            let headers = spec["headers"].as_object().map(|h| h.iter().map(|(k, v)| (k.clone(), expand(v))).collect()).unwrap_or_default();
-            Transport::Http { url: url.to_string(), headers, session: None, version: None, inbox: vec![] }
+            let mut headers: Vec<(String, String)> = spec["headers"].as_object().map(|h| h.iter().map(|(k, v)| (k.clone(), expand(v))).collect()).unwrap_or_default();
+            let mut sent = has_auth(&headers).then_some("token");
+            if sent.is_none() {
+                if let Some(t) = auth::bearer(url)? {
+                    set_bearer(&mut headers, &t);
+                    sent = Some("oauth");
+                }
+            }
+            Transport::Http { url: url.to_string(), headers, session: None, version: None, inbox: vec![], sent }
         } else {
             let cmd = spec["command"].as_str().ok_or_else(|| anyhow!("the server has no command"))?;
             let args: Vec<String> = spec["args"].as_array().into_iter().flatten().map(|a| a.as_str().unwrap_or("").to_string()).collect();
@@ -135,22 +156,31 @@ impl Client {
                 writeln!(stdin, "{msg}").map_err(|_| anyhow!("the server stopped"))?;
                 stdin.flush()?;
             }
-            Transport::Http { url, headers, session, version, inbox } => {
+            Transport::Http { url, headers, session, version, inbox, sent } => {
                 let agent = ureq::AgentBuilder::new().timeout(TIMEOUT).try_proxy_from_env(true).build();
-                let mut r = agent.post(url).set("Content-Type", "application/json").set("Accept", "application/json, text/event-stream");
-                for (k, v) in headers.iter() {
-                    r = r.set(k, v);
-                }
-                if let Some(s) = session {
-                    r = r.set("Mcp-Session-Id", s);
-                }
-                if let Some(v) = version {
-                    r = r.set("MCP-Protocol-Version", v);
-                }
-                let resp = match r.send_string(&msg.to_string()) {
-                    Ok(r) => r,
-                    Err(ureq::Error::Status(code, r)) => bail!("the server answered HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(500).collect::<String>()),
-                    Err(e) => bail!("could not reach {url} ({e})"),
+                let mut renewed = false;
+                let resp = loop {
+                    let mut r = agent.post(url).set("Content-Type", "application/json").set("Accept", "application/json, text/event-stream");
+                    for (k, v) in headers.iter() {
+                        r = r.set(k, v);
+                    }
+                    if let Some(s) = session {
+                        r = r.set("Mcp-Session-Id", s);
+                    }
+                    if let Some(v) = version {
+                        r = r.set("MCP-Protocol-Version", v);
+                    }
+                    match r.send_string(&msg.to_string()) {
+                        Ok(r) => break r,
+                        // a saved sign-in the server no longer takes: renew it once and ask again
+                        Err(ureq::Error::Status(401, _)) if *sent == Some("oauth") && !renewed => {
+                            renewed = true;
+                            set_bearer(headers, &auth::refresh(url)?);
+                        }
+                        Err(ureq::Error::Status(401, _)) => bail!("{}", auth::refused(url, *sent)),
+                        Err(ureq::Error::Status(code, r)) => bail!("the server answered HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(500).collect::<String>()),
+                        Err(e) => bail!("could not reach {url} ({e})"),
+                    }
                 };
                 if let Some(s) = resp.header("Mcp-Session-Id") {
                     *session = Some(s.to_string());
@@ -288,6 +318,15 @@ pub fn result_text(r: &Value) -> String {
     out.join("\n")
 }
 
+/// Whether a server reached by URL refuses flash until someone signs in (it answers 401 to a first hello).
+fn asks_to_sign_in(url: &str) -> bool {
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).try_proxy_from_env(true).build();
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": PROTOCOL, "capabilities": {},
+        "clientInfo": {"name": "flash", "version": env!("CARGO_PKG_VERSION")}}});
+    matches!(agent.post(url).set("Content-Type", "application/json").set("Accept", "application/json, text/event-stream")
+        .send_string(&hello.to_string()), Err(ureq::Error::Status(401, _)))
+}
+
 fn b64decode(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
@@ -324,7 +363,12 @@ pub fn cmd(args: &[String]) -> Result<i32> {
     match action {
         "list" => {
             for (name, spec) in &known {
-                println!("{name}  {}", describe(spec));
+                let how = match spec["url"].as_str() {
+                    Some(_) if spec["headers"].as_object().is_some_and(|h| h.keys().any(|k| k.eq_ignore_ascii_case("authorization"))) => " · token",
+                    Some(u) => auth::status(u).map(|s| if s == "signed in" { " · signed in" } else { " · sign-in ran out" }).unwrap_or(""),
+                    None => "",
+                };
+                println!("{name}  {}{how}", describe(spec));
             }
             if known.is_empty() {
                 println!("No MCP servers. Add one with `flash mcp add NAME -- COMMAND [ARGS...]` or `flash mcp add NAME --url URL`.");
@@ -332,7 +376,7 @@ pub fn cmd(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "add" => {
-            let name = args.get(1).ok_or_else(|| anyhow!("usage: flash mcp add NAME [--env K=V] -- COMMAND [ARGS...] | --url URL [--header K=V]"))?;
+            let name = args.get(1).ok_or_else(|| anyhow!("usage: flash mcp add NAME [--env K=V] -- COMMAND [ARGS...] | --url URL [--token T] [--header K=V]"))?;
             if !Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$").unwrap().is_match(name) {
                 bail!("a server's name is letters, digits, `_`, `.` and `-`");
             }
@@ -341,6 +385,11 @@ pub fn cmd(args: &[String]) -> Result<i32> {
             while i < args.len() {
                 match args[i].as_str() {
                     "--url" => { url = args.get(i + 1).cloned(); i += 2; }
+                    "--token" => {
+                        let t = args.get(i + 1).ok_or_else(|| anyhow!("--token needs the token, or '${{ENV_VAR}}' to read it from the environment"))?;
+                        headers.insert("Authorization".into(), json!(format!("Bearer {t}")));
+                        i += 2;
+                    }
                     "--env" | "--header" => {
                         let kv = args.get(i + 1).ok_or_else(|| anyhow!("{} needs NAME=VALUE", args[i]))?;
                         let (k, v) = kv.split_once('=').ok_or_else(|| anyhow!("{kv:?} is not NAME=VALUE"))?;
@@ -362,6 +411,11 @@ pub fn cmd(args: &[String]) -> Result<i32> {
             all.insert(name.clone(), spec.clone());
             crate::config::save_setting("mcp_servers", Value::Object(all))?;
             println!("Added {name}: {}\nNew sessions are told about it; `flash mcp tools {name}` checks that it answers.", describe(&spec));
+            if let (Some(u), None) = (spec["url"].as_str(), spec.get("headers")) {
+                if asks_to_sign_in(u) {
+                    println!("{name} asks you to sign in: run `flash mcp login {name}` (it opens the browser).");
+                }
+            }
             Ok(0)
         }
         "remove" => {
@@ -370,9 +424,28 @@ pub fn cmd(args: &[String]) -> Result<i32> {
                 bail!("no MCP server is called {name:?}");
             }
             let mut all = known.clone();
-            all.remove(name);
+            let spec = all.remove(name);
             crate::config::save_setting("mcp_servers", Value::Object(all))?;
+            if let Some(u) = spec.as_ref().and_then(|s| s["url"].as_str()) {
+                if !known.iter().any(|(n, s)| n != name && s["url"].as_str() == Some(u)) {
+                    auth::forget(u)?;
+                }
+            }
             println!("Removed {name}.");
+            Ok(0)
+        }
+        "login" | "logout" => {
+            let name = args.get(1).ok_or_else(|| anyhow!("usage: flash mcp {action} NAME"))?;
+            let spec = known.get(name).ok_or_else(|| anyhow!("no MCP server is called {name:?}"))?;
+            let url = spec["url"].as_str().ok_or_else(|| anyhow!("{name} is started with a command, not reached by URL: it needs no sign-in"))?;
+            if action == "login" {
+                auth::login(name, spec)?;
+                println!("Check it with `flash mcp tools {name}`.");
+            } else if auth::forget(url)? {
+                println!("Signed out of {name}.");
+            } else {
+                println!("{name} was not signed in.");
+            }
             Ok(0)
         }
         "tools" | "call" => {
@@ -412,6 +485,6 @@ pub fn cmd(args: &[String]) -> Result<i32> {
             println!("{}", result_text(&r));
             Ok(if r["isError"] == json!(true) { 1 } else { 0 })
         }
-        other => bail!("unknown mcp action {other:?}: list, add, remove, tools, call"),
+        other => bail!("unknown mcp action {other:?}: list, add, remove, login, logout, tools, call"),
     }
 }
