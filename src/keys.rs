@@ -29,7 +29,11 @@ impl Raw {
             if libc::tcgetattr(0, &mut t) != 0 {
                 return None;
             }
-            *SAVED.lock().unwrap() = Some(t);
+            // Keep the first saved state: if a restore was missed, the terminal is already in key mode and
+            // saving it again would make that the state we "restore" to.
+            let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+            let t = *saved.get_or_insert(t);
+            drop(saved);
             let mut raw = t;
             raw.c_lflag &= !(libc::ICANON | libc::ECHO);
             raw.c_cc[libc::VMIN] = 0;
@@ -47,11 +51,11 @@ impl Drop for Raw {
 }
 
 /// Put the terminal back (also called from the Ctrl+C handler before exiting).
+/// Always waits for the lock (held only for a moment), so a restore is never skipped.
 pub fn restore() {
-    if let Ok(mut g) = SAVED.try_lock() {
-        if let Some(t) = g.take() {
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
-        }
+    let mut g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = g.take() {
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
     }
 }
 

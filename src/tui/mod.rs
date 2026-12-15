@@ -96,7 +96,7 @@ pub fn active() -> bool {
     screen().is_some()
 }
 
-/// Raw mode on, the pane drawn. Off again with `stop` (also on panic).
+/// Raw mode on, the pane drawn. Off again with `stop` (also when the main thread panics).
 pub fn start(running_dir: Option<PathBuf>) -> std::io::Result<()> {
     terminal::enable_raw_mode()?;
     let mut out = std::io::stdout();
@@ -106,7 +106,11 @@ pub fn start(running_dir: Option<PathBuf>) -> std::io::Result<()> {
     }
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        stop();
+        // Only the main thread's panic ends the chat. A panic on a worker or helper thread is reported where it
+        // is joined; taking the pane down for it would leave the chat running with no input box.
+        if std::thread::current().name() == Some("main") {
+            stop();
+        }
         prev(info);
     }));
     *screen() = Some(Pane { running_dir, ..Default::default() });
