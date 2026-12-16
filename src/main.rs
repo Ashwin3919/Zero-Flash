@@ -1,7 +1,7 @@
 //! The `flash` command: parse the arguments and hand off to a front end. Everything else lives in the library.
 
 use anyhow::{bail, Context, Result};
-use flash::agent::Status;
+use flash::agent::{Agent, Status};
 use flash::app::{self, cost_text, Launch};
 use flash::config::flash_home;
 use flash::session::{self, Meta};
@@ -56,6 +56,8 @@ COMMANDS:
 OPTIONS:
     -p, --print <TASK>        run TASK headless: activity on stderr, the answer on stdout, then exit
     -q, --quiet               with -p: print only the final answer
+        --json                run headless; stdout is one JSON event per line, ending with a \"result\" line
+        --set <KEY=VALUE>     any setting for this run (VALUE is JSON, or else text), e.g. --set backup_model=x
     -c, --continue            continue the most recent session in this directory
     -r, --resume <SESSION>    continue a session; a TASK given is its next message
     -m, --model <NAME>        model name sent to the API
@@ -86,7 +88,7 @@ FILES:
     ~/.flash/skills/*/SKILL.md  skills the model is told about
     <session>/transcript.json the model's editable context
 
-EXIT CODES (-p): 0 done, 1 error, 2 stopped by a limit, 130 interrupted";
+EXIT CODES (-p, --json): 0 done, 1 error, 2 stopped by a limit, 130 interrupted";
 
 #[derive(Default, Debug)]
 struct Args {
@@ -98,6 +100,8 @@ struct Args {
     cont: bool,
     session_dir: Option<PathBuf>,
     quiet: bool,
+    /// --json: events and the result as JSON lines on stdout.
+    json: bool,
     /// A subcommand and its own words.
     sub: Option<(String, Vec<String>)>,
 }
@@ -171,12 +175,30 @@ fn parse_args(argv: Vec<String>) -> Result<Parsed> {
             "-c" | "--continue" => a.cont = true,
             "--session-dir" => a.session_dir = Some(PathBuf::from(val(&arg)?)),
             "-q" | "--quiet" => a.quiet = true,
+            "--json" => a.json = true,
+            "--set" => {
+                let (key, value) = parse_set(&val(&arg)?)?;
+                set(&key, value);
+            }
             "--" => rest_is_task = true,
             s if s.starts_with('-') && s.len() > 1 => bail!("unknown option {s} (see flash --help)"),
             _ => a.task.push(arg),
         }
     }
     Ok(Parsed::Run(Box::new(a)))
+}
+
+/// `--set KEY=VALUE`: VALUE as JSON when it parses (numbers, true, lists), else as text. The keys that describe the
+/// person (hooks, MCP servers, ...) are read from FLASH_HOME/config.json by every process, so they cannot be set here.
+fn parse_set(arg: &str) -> Result<(String, Value)> {
+    let Some((key, raw)) = arg.split_once('=').filter(|(k, _)| !k.trim().is_empty()) else {
+        bail!("--set takes KEY=VALUE, e.g. --set backup_model=claude-haiku-5-5");
+    };
+    let key = key.trim().to_string();
+    if app::PERSONAL_KEYS.contains(&key.as_str()) {
+        bail!("{key} cannot be set with --set: put it in FLASH_HOME/config.json (default ~/.flash/config.json)");
+    }
+    Ok((key, flash::selfconfig::parse_value(raw)))
 }
 
 fn read_stdin() -> Result<String> {
@@ -265,13 +287,55 @@ fn run_subcommand(name: &str, words: &[String], args: Args, cwd: &Path) -> Resul
     }
 }
 
-/// `flash -p TASK`: one run, activity on stderr, the outcome as the exit code.
+/// One JSON line on stdout, flushed at once (a reader sees each event as it happens).
+fn json_line(v: &Value) {
+    use std::io::Write;
+    let mut o = std::io::stdout().lock();
+    let _ = writeln!(o, "{v}");
+    let _ = o.flush();
+}
+
+/// `--json`'s last line: how the run ended, the answer, the numbers, and the files changed since the message.
+fn result_json(agent: &Agent, status: Status, summary: &str) -> Value {
+    let s = &agent.session;
+    json!({
+        "type": "result",
+        "status": status.as_str(),
+        "exit_code": status.exit_code(),
+        "summary": summary.trim_end(),
+        "session": s.dir.display().to_string(),
+        "turns": s.n(Meta::Turn),
+        "input_tokens": s.n(Meta::InputTokens),
+        "cached_tokens": s.n(Meta::CachedTokens),
+        "output_tokens": s.n(Meta::OutputTokens),
+        "cost_usd": agent.cost_known().then(|| s.f(Meta::CostUsd)),
+        "duration_s": ((session::now() - s.f(Meta::T0)) * 10.0).round() / 10.0,
+        "files_changed": files_changed(agent),
+    })
+}
+
+/// The files changed since the last snapshot (taken before the message), as `{"status": "A"|"M"|"D", "path"}`.
+/// Empty when snapshots are off.
+fn files_changed(agent: &Agent) -> Vec<Value> {
+    if !agent.cfg.bool("snapshots", true) {
+        return vec![];
+    }
+    let Ok(snaps) = flash::snapshots::Snapshots::open(&agent.cfg.workdir(), &agent.session.dir) else { return vec![] };
+    let Some(commit) = snaps.entries().last().and_then(|e| e["commit"].as_str().map(String::from)) else { return vec![] };
+    snaps.changes_since(&commit).unwrap_or_default().into_iter()
+        .map(|c| json!({"status": c.status.to_string(), "path": c.path}))
+        .collect()
+}
+
+/// `flash -p TASK` (and `--json`): one run, activity on stderr (or as JSON events on stdout), the outcome as the
+/// exit code.
 fn run_headless(dir: &Path, resuming: bool, args: &Args, task: Option<String>, cancel: Arc<AtomicBool>) -> Result<i32> {
     if !resuming && task.is_none() {
         bail!("give a task: flash -p \"fix the failing test\"");
     }
     let launch = Launch { dir, resuming, overrides: &args.overrides, interactive: false };
-    let mut agent = app::open_session(&launch, ui::Display::new(args.quiet), cancel)?;
+    let display = if args.json { ui::Display::headless(Box::new(|e: &ui::Event| json_line(&e.to_json()))) } else { ui::Display::new(args.quiet) };
+    let mut agent = app::open_session(&launch, display, cancel)?;
     match &task {
         Some(t) => app::submit(&mut agent, t, &[])?,
         None => agent.save()?,
@@ -279,10 +343,17 @@ fn run_headless(dir: &Path, resuming: bool, args: &Args, task: Option<String>, c
     let session_dir = agent.session.dir.display().to_string();
     let Ok(out) = agent.run_turn() else {
         agent.interrupted()?;
+        if args.json {
+            json_line(&result_json(&agent, Status::Interrupted, ""));
+        }
         agent.ui.final_line(&format!("interrupted · resume with: flash --resume {session_dir}"));
         return Ok(Status::Interrupted.exit_code());
     };
     agent.finish(out.status, &out.summary)?;
+    if args.json {
+        json_line(&result_json(&agent, out.status, &out.summary));
+        return Ok(out.status.exit_code());
+    }
     let done = out.status == Status::Done;
     if args.quiet && done {
         println!("{}", out.summary.trim_end());
@@ -312,7 +383,7 @@ fn run() -> Result<i32> {
         return run_subcommand(&name, &words, args, &cwd);
     }
 
-    let headless = args.print.is_some() || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal();
+    let headless = args.print.is_some() || args.json || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal();
     // the first start of the chat, with nothing set up and nothing given on the command line: set it up
     if !headless && flash::setup::first_run() && !args.overrides.contains_key("model") && !args.overrides.contains_key("provider") {
         flash::tui::start(None)?;

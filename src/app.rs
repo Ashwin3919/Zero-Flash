@@ -16,7 +16,7 @@ const INTERACTIVE: &str = "\n\nThis is an interactive session with a person. A r
 and is shown to them; their next message continues the session.";
 
 /// Keys of ~/.flash/config.json that describe the person, not a session: never copied into one.
-const PERSONAL_KEYS: &[&str] = &["hooks", "mcp_servers", "theme", "vim", "show_thinking", "projects"];
+pub const PERSONAL_KEYS: &[&str] = &["hooks", "mcp_servers", "theme", "vim", "show_thinking", "projects"];
 
 /// Which session to open and how.
 pub struct Launch<'a> {
