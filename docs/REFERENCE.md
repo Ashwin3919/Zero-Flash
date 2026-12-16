@@ -22,9 +22,14 @@ flash --resume 20261211-2317       # continue a session by id (a prefix works)
 flash --classic                    # plain line-by-line chat
 ```
 
-Any setting can be overridden per run: `flash -m MODEL --provider P --api-base URL --api-key-env VAR`.
+Any setting can be overridden per run: `flash -m MODEL --provider P --api-base URL --api-key-env VAR`, and any
+other with `--set KEY=VALUE` (VALUE is JSON when it parses, else text: `--set max_turns=5 --set backup_model=x`).
+`--set` refuses the keys that live only in `~/.flash/config.json` (`hooks`, `mcp_servers`, ...).
 
 `-p` exit codes: `0` done, `1` error, `2` stopped by a limit (turns, cost, refusal), `130` interrupted.
+
+`flash --json "TASK"` runs headless and prints one JSON event per line on stdout, ending with a `result` line. It is
+what the [SDKs](SDK.md) use; the events and the result are described there.
 
 | Subcommand | What it does |
 |---|---|

@@ -290,7 +290,10 @@ fn the_web_settings_page_reads_and_saves_settings() {
         .spawn()
         .unwrap();
     let mut first = String::new();
-    std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut first).unwrap();
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    stderr.read_line(&mut first).unwrap();
+    // keep reading: with the pipe closed, the rest of the banner would end the server (SIGPIPE) before a request
+    std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
     let url = first.split_whitespace().find(|w| w.starts_with("http://")).expect(&first).to_string();
     let (base, token) = url.split_once("/?t=").unwrap();
     let (base, token) = (base.to_string(), token.to_string());
@@ -468,4 +471,76 @@ fn the_snapshots_off_note_prints_as_it_always_has() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("\x1b[2msnapshots are off (this is your home folder), so /undo and /diff won't work. \
 Start flash in a project folder to have them.\x1b[0m\n"), "{stderr:?}");
+}
+
+// ---- --json and --set: what the SDKs use ------------------------------------------------------------------------ //
+
+/// Every stdout line of a `--json` run, parsed.
+fn json_lines(out: &Output) -> Vec<Value> {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not a JSON line ({e}): {l}")))
+        .collect()
+}
+
+/// `--json`: stdout is one JSON event per line, in order, and the last line is the result: status, answer, numbers
+/// and the files the run changed.
+#[test]
+fn json_mode_streams_events_and_ends_with_the_result() {
+    let dir = Scratch::new("json");
+    let mock = Mock::start(vec![tool_call("echo made > made.txt"), answer("all done")]);
+    let out = flash(&dir, &mock, &["--json", "make a file"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lines = json_lines(&out);
+    let types: Vec<&str> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
+    for t in ["turn", "tool_start", "tool_end", "usage", "status", "text"] {
+        assert!(types.contains(&t), "no {t} event: {types:?}");
+    }
+    let pos = |t: &str| types.iter().position(|x| *x == t).unwrap();
+    assert!(pos("tool_start") < pos("tool_end") && pos("tool_end") < pos("text"), "{types:?}");
+    let start = &lines[pos("tool_start")];
+    assert_eq!(start["command"], json!("echo made > made.txt"));
+    assert_eq!(lines[pos("tool_end")]["exit"], json!(0));
+    assert_eq!(lines[pos("usage")]["model"], json!("mock"));
+
+    let result = lines.last().unwrap();
+    assert_eq!(result["type"], json!("result"), "the result is the last line");
+    assert_eq!(types.iter().filter(|t| **t == "result").count(), 1);
+    assert_eq!((result["status"].clone(), result["exit_code"].clone()), (json!("done"), json!(0)));
+    assert_eq!(result["summary"], json!("all done"));
+    assert_eq!((result["turns"].clone(), result["input_tokens"].clone(), result["output_tokens"].clone()), (json!(2), json!(220), json!(15)));
+    assert_eq!(result["cost_usd"], Value::Null, "the mock reports no cost");
+    assert_eq!(result["session"], json!(dir.session().canonicalize().unwrap().display().to_string()));
+    assert_eq!(result["files_changed"], json!([{"status": "A", "path": "made.txt"}]));
+}
+
+/// A run that fails still ends with a result line, and the exit code says how it ended.
+#[test]
+fn json_mode_reports_a_failed_run_as_its_result() {
+    let dir = Scratch::new("jsonfail");
+    let mock = Mock::start(vec![Reply::Status(401, r#"{"error": {"message": "bad key", "type": "authentication_error"}}"#)]);
+    let out = flash(&dir, &mock, &["--json", "-p", "hello"]);
+    assert_eq!(out.status.code(), Some(1));
+    let result = json_lines(&out).pop().unwrap();
+    assert_eq!((result["type"].clone(), result["status"].clone(), result["exit_code"].clone()), (json!("result"), json!("error"), json!(1)));
+    assert!(result["summary"].as_str().unwrap().contains("bad key"), "{result}");
+}
+
+/// `--set KEY=VALUE` sets any session setting (VALUE as JSON when it parses); the person's own keys are refused
+/// with where to put them instead.
+#[test]
+fn set_changes_a_setting_for_the_run() {
+    let dir = Scratch::new("set");
+    let mock = Mock::start(vec![tool_call("true"), answer("never sent")]);
+    let out = flash(&dir, &mock, &["--set", "max_turns=1", "--set", "backup_model=spare", "--json", "loop"]);
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(json_lines(&out).pop().unwrap()["status"], json!("stopped_max_turns"));
+    let cfg = read_json(&dir.session().join("config.json"));
+    assert_eq!((cfg["max_turns"].clone(), cfg["backup_model"].clone()), (json!(1), json!("spare")), "{cfg}");
+
+    let refused = Command::new(env!("CARGO_BIN_EXE_flash")).args(["--set", "hooks={}", "-p", "x"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("FLASH_HOME/config.json"));
+    let bad = Command::new(env!("CARGO_BIN_EXE_flash")).args(["--set", "no-value", "-p", "x"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("--set takes KEY=VALUE"));
 }
