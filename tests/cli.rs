@@ -96,9 +96,10 @@ impl Drop for Scratch {
     }
 }
 
-fn flash(dir: &Scratch, mock: &Mock, extra: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_flash"))
-        .env("FLASH_HOME", dir.0.join("home"))
+/// `flash` against the mock, in the scratch folder's FLASH_HOME, work folder and session, before `extra`.
+fn flash_cmd(dir: &Scratch, mock: &Mock) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_flash"));
+    c.env("FLASH_HOME", dir.0.join("home"))
         .env("FLASH_E2E_KEY", "test-key")
         .env_remove("FLASH_SESSION")
         .env_remove("FLASH_SUB_DEPTH")
@@ -106,10 +107,18 @@ fn flash(dir: &Scratch, mock: &Mock, extra: &[&str]) -> Output {
         .arg("-C")
         .arg(dir.work())
         .arg("--session-dir")
-        .arg(dir.session())
-        .args(extra)
-        .output()
-        .unwrap()
+        .arg(dir.session());
+    c
+}
+
+fn flash(dir: &Scratch, mock: &Mock, extra: &[&str]) -> Output {
+    flash_cmd(dir, mock).args(extra).output().unwrap()
+}
+
+/// The text of the first user message the model was sent (the context block and the task).
+fn first_user_message(req: &Value) -> String {
+    let msgs = req["messages"].as_array().cloned().unwrap_or_default();
+    msgs.iter().find(|m| m["role"] == "user").map(|m| m["content"].to_string()).unwrap_or_default()
 }
 
 fn read_json(p: &Path) -> Value {
@@ -391,4 +400,58 @@ fn prompt_files_are_used_only_once_approved() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&path.stdout).trim(), dir.work().join(".flash/prompt.md").canonicalize().unwrap().display().to_string());
+}
+
+// ---- headless, as an SDK or a cloud job runs flash ------------------------------------------------------------ //
+
+/// No HOME and an empty FLASH_HOME, no terminal: the run works, stdout holds only the answer, and nothing is
+/// written outside FLASH_HOME, the session folder and the work folder.
+#[test]
+fn a_headless_run_needs_nothing_but_its_flash_home() {
+    let dir = Scratch::new("nohome");
+    let mock = Mock::start(vec![tool_call("echo made > made.txt"), answer("all done")]);
+    let out = flash_cmd(&dir, &mock).env_remove("HOME").args(["-q", "-p", "make a file"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "all done", "stdout holds only the answer");
+    assert_eq!(std::fs::read_to_string(dir.work().join("made.txt")).unwrap().trim(), "made");
+    let mut top: Vec<String> = std::fs::read_dir(&dir.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    top.sort();
+    assert_eq!(top, ["home", "session", "work"], "nothing written next to the three folders");
+    let mut work: Vec<String> = std::fs::read_dir(dir.work()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    work.sort();
+    assert_eq!(work, ["made.txt"], "flash keeps its own files out of the work folder");
+}
+
+/// A helper agent the model starts from bash (`<this binary> sub`) runs headless too, and its answer comes back
+/// to the parent as the command's output.
+#[test]
+fn a_helper_started_from_bash_answers_the_parent() {
+    let dir = Scratch::new("subfrombash");
+    let bin = env!("CARGO_BIN_EXE_flash");
+    let mock = Mock::start(vec![tool_call(&format!("{bin} sub 'what is in this folder?'")), answer("helper-answer-42"), answer("parent done")]);
+    let out = flash(&dir, &mock, &["-q", "-p", "ask a helper"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "parent done");
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 3, "parent, helper, parent");
+    assert!(reqs[2]["messages"].to_string().contains("helper-answer-42"), "the helper's answer reached the parent");
+    let reports = std::fs::read_to_string(dir.session().join(".state/subagents.jsonl")).unwrap();
+    assert_eq!(reports.lines().count(), 1, "the helper reported to its parent: {reports}");
+}
+
+/// The first message names the MCP servers in FLASH_HOME and tells the model to reach them through this binary
+/// by its path, the same as helpers: the SDK relies on the binary being there.
+#[test]
+fn the_first_message_names_mcp_servers_and_this_binary() {
+    let dir = Scratch::new("mcpnote");
+    std::fs::create_dir_all(dir.0.join("home")).unwrap();
+    std::fs::write(dir.0.join("home/config.json"), r#"{"mcp_servers": {"demo": {"command": "true"}}}"#).unwrap();
+    let mock = Mock::start(vec![answer("ok")]);
+    let out = flash(&dir, &mock, &["-q", "-p", "hello"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let first = first_user_message(&mock.requests()[0]);
+    let bin = env!("CARGO_BIN_EXE_flash");
+    assert!(first.contains("<mcp_servers>") && first.contains("- demo"), "{first}");
+    assert!(first.contains(&format!("{bin} mcp call")), "MCP is reached through this binary: {first}");
+    assert!(first.contains(&format!("{bin} sub")), "helpers too: {first}");
 }
