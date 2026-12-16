@@ -15,6 +15,31 @@ pub enum Event {
     Retry(String),
     Edit { before: usize, after: usize },
     Info(String),
+    /// After each step: the session's numbers (the interface's footer shows them).
+    Usage(Stats),
+}
+
+/// The session's numbers after a step: model, context, tokens, cost (when the service reports it), settings.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Stats {
+    pub model: String,
+    pub context: u64,
+    pub window: Option<u64>,
+    pub compact_at: Option<u64>,
+    pub input: u64,
+    pub output: u64,
+    pub cost: Option<f64>,
+    pub permissions: String,
+    pub sandbox: String,
+    pub subagents: u64,
+}
+
+impl Stats {
+    pub fn to_json(&self) -> Value {
+        json!({"model": self.model, "context_tokens": self.context, "window": self.window, "compact_at": self.compact_at,
+               "input_tokens": self.input, "output_tokens": self.output, "cost_usd": self.cost,
+               "permissions": self.permissions, "sandbox": self.sandbox, "subagents": self.subagents})
+    }
 }
 
 impl Event {
@@ -31,6 +56,13 @@ impl Event {
             Event::Retry(s) => json!({"type": "retry", "message": s}),
             Event::Edit { before, after } => json!({"type": "context_edit", "before": before, "after": after}),
             Event::Info(s) => json!({"type": "info", "message": s}),
+            Event::Usage(s) => {
+                let mut v = json!({"type": "usage"});
+                if let (Some(o), Value::Object(m)) = (v.as_object_mut(), s.to_json()) {
+                    o.extend(m);
+                }
+                v
+            }
         }
     }
 }
@@ -308,6 +340,29 @@ impl Display {
         self.err(&s);
     }
 
+    /// A note about the files (snapshots), printed as the chat always has: a dim line above the interface or on
+    /// stderr, even with -q. Not an event: it is for the person at this machine.
+    pub fn note(&self, msg: &str) {
+        crate::tui::line(&format!("\x1b[2m{msg}\x1b[0m"));
+    }
+
+    /// A passing note while something slow runs: the interface's hint line, or `note` without the interface.
+    pub fn hint(&self, msg: &str) {
+        if crate::tui::active() {
+            crate::tui::hint(msg);
+        } else {
+            self.note(msg);
+        }
+    }
+
+    /// The session's numbers after a step: an event, and the interface's footer.
+    pub fn stats(&mut self, s: Stats) {
+        self.emit(Event::Usage(s.clone()));
+        if crate::tui::active() {
+            crate::tui::set_stats(s);
+        }
+    }
+
     /// A queued message reached the model.
     pub fn delivered(&mut self, text: &str) {
         if crate::tui::active() {
@@ -323,5 +378,20 @@ impl Display {
         }
         self.end_text();
         eprintln!("{}", self.dim(msg));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_events_carry_the_numbers_type_first() {
+        let s = Stats { model: "m".into(), context: 10, input: 100, output: 7, cost: Some(0.25), ..Default::default() };
+        let v = Event::Usage(s).to_json();
+        assert_eq!(v.as_object().unwrap().keys().next().map(String::as_str), Some("type"));
+        assert_eq!((v["type"].clone(), v["input_tokens"].clone(), v["output_tokens"].clone(), v["cost_usd"].clone()),
+                   (json!("usage"), json!(100), json!(7), json!(0.25)));
+        assert_eq!(Event::Usage(Stats::default()).to_json()["cost_usd"], Value::Null, "no cost reported: null");
     }
 }
