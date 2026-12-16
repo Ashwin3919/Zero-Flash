@@ -32,5 +32,10 @@ jobs:
         run: cargo clippy --all-targets --locked
       - name: Tests
         run: cargo test --locked
+      # the SDKs run the debug binary the tests just built, against a local mock model
+      - name: Python SDK tests
+        run: python3 -m unittest discover -s sdk/python/tests
+      - name: Node SDK tests
+        run: node --test sdk/typescript/test/sdk.test.js
       - name: Release build
         run: cargo build --release --locked

@@ -80,6 +80,19 @@ A folder's prompt wins over yours, and yours over the built-in one. A prompt fil
 exact text. Editing it with `/prompt edit` or approving flash's change counts. A file that arrives with a cloned
 repository, or changes any other way, is not used until you run `/prompt trust` (or `/prompt trust global`).
 
+## Run it from code
+
+`flash --json "TASK"` prints the run as JSON lines, ending with a result: status, answer, tokens, cost and the files
+it changed. Small SDKs for Python and Node wrap it, for scripts, CI jobs and agents in the cloud:
+
+```python
+from flash_sdk import run
+result = run("fix the failing test", workdir="/repo", permissions="yolo", sandbox="workspace-write")
+print(result.status, result.summary, result.files_changed)
+```
+
+See [docs/SDK.md](docs/SDK.md).
+
 ## Safety
 
 flash runs real commands with your permissions.
@@ -98,6 +111,7 @@ flash runs real commands with your permissions.
 
 - [Website](https://ashwin3919.github.io/Zero-Flash/): what flash is, how to install it, and the main commands on one page
 - [Reference](docs/REFERENCE.md): every chat command, CLI command, config key, and how to add skills, MCP servers and hooks
+- [SDK](docs/SDK.md): run flash from Python, Node or any language, with no terminal
 - [Architecture](docs/ARCHITECTURE.md): how flash works inside, for people changing the code
 - [Comparison](docs/COMPARISON.md): flash and Claude Code on the same model and tasks: speed, tokens, cost, quality
 

@@ -1,2 +1,8 @@
 /target
 .DS_Store
+
+# SDK build and test leftovers
+__pycache__/
+*.egg-info/
+sdk/python/build/
+node_modules/
