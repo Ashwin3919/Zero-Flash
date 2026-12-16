@@ -30,19 +30,8 @@ use style::cols;
 
 // ---- state -------------------------------------------------------------------------------------------------------- //
 
-#[derive(Clone, Default)]
-pub struct Stats {
-    pub model: String,
-    pub context: u64,
-    pub window: Option<u64>,
-    pub compact_at: Option<u64>,
-    pub input: u64,
-    pub output: u64,
-    pub cost: Option<f64>,
-    pub permissions: String,
-    pub sandbox: String,
-    pub subagents: u64,
-}
+/// The footer's numbers: the engine reports them as `ui::Event::Usage`.
+pub use crate::ui::Stats;
 
 pub struct SubRow {
     pub dir: String,

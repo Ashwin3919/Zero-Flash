@@ -64,10 +64,10 @@ impl Agent {
         )
     }
 
-    /// What the interface's footer shows.
-    pub fn tui_stats(&self) -> crate::tui::Stats {
+    /// The session's numbers now: what `Event::Usage` carries and the interface's footer shows.
+    pub fn stats(&self) -> crate::ui::Stats {
         let window = self.window();
-        crate::tui::Stats {
+        crate::ui::Stats {
             model: self.cfg.model(),
             context: if self.session.n(Meta::LastContextTokens) > 0 { self.session.n(Meta::LastContextTokens) } else { self.context_tokens() },
             window,

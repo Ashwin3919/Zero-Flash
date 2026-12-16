@@ -521,7 +521,7 @@ fn compact(r: &mut Repl, arg: &str) -> Result<Flow> {
         Err(_) => r.say("stopped"),
     }
     if crate::tui::active() {
-        crate::tui::set_stats(r.agent.tui_stats());
+        crate::tui::set_stats(r.agent.stats());
     }
     Ok(Continue)
 }
@@ -747,7 +747,7 @@ fn file_report(r: &mut Repl, arg: &str, kind: crate::report::Kind) -> Result<Flo
     let answer = r.agent.chore_text(report::PROMPT, &report::request(kind, &note_c, error_c.as_deref()), "report");
     if crate::tui::active() {
         crate::tui::set_working(false);
-        crate::tui::set_stats(r.agent.tui_stats());
+        crate::tui::set_stats(r.agent.stats());
     }
     let (title, body) = match answer {
         Ok(a) => report::parse_draft(&a, &note_c),

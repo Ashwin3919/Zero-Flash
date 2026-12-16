@@ -92,7 +92,7 @@ impl Repl {
         self.agent.save_config()?;
         save_setting("compaction", Value::Object(user))?;
         self.say(&format!("compacts at → {}", crate::tui::strip_ansi(&self.compact_point_text())));
-        crate::tui::set_stats(self.agent.tui_stats());
+        crate::tui::set_stats(self.agent.stats());
         Ok(())
     }
 

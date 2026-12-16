@@ -294,9 +294,8 @@ impl Agent {
         let short = line.get(10..).unwrap_or(&line);
         self.session.log(&format!("{short} | {calls} tool calls | {} items", self.items.len()));
         self.ui.status(short);
-        if crate::tui::active() {
-            crate::tui::set_stats(self.tui_stats());
-        }
+        let stats = self.stats();
+        self.ui.stats(stats);
     }
 
     fn context_full(&self) -> String {

@@ -224,7 +224,7 @@ impl Repl {
         let r = self.agent.side_question(q);
         if crate::tui::active() {
             crate::tui::set_working(false);
-            crate::tui::set_stats(self.agent.tui_stats());
+            crate::tui::set_stats(self.agent.stats());
         }
         r
     }
@@ -383,7 +383,7 @@ impl Repl {
             self.say(&format!("conversation: back to before “{first}” · the message is in the input box to edit"));
             if crate::tui::active() {
                 crate::tui::set_input(&text);
-                crate::tui::set_stats(self.agent.tui_stats());
+                crate::tui::set_stats(self.agent.stats());
             }
         }
         Ok(())
@@ -441,7 +441,7 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
             if let Ok(a) = r {
                 self.agent.record_aside(&a);
                 if crate::tui::active() {
-                    crate::tui::set_stats(self.agent.tui_stats());
+                    crate::tui::set_stats(self.agent.stats());
                 }
             }
         }
@@ -457,7 +457,7 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
             self.agent.ingest_subagents();
         }
         if crate::tui::active() {
-            crate::tui::set_stats(self.agent.tui_stats());
+            crate::tui::set_stats(self.agent.stats());
         }
         Ok(())
     }
@@ -538,7 +538,7 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         print!("{}", crate::tui::banner(&model, &folder, &session,
             "/ commands · @ files · ! shell · tab completes · esc stops · ⇧⏎ new line"));
         crate::tui::start(Some(running.clone()))?;
-        crate::tui::set_stats(self.agent.tui_stats());
+        crate::tui::set_stats(self.agent.stats());
         let history = load_history();
         let sessions: Vec<String> = commands::all_sessions().iter().take(50).filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
         let wd = self.agent.cfg.workdir();
@@ -600,7 +600,7 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
             } else if let Err(e) = self.turn_tui(&mut ed, &text) {
                 crate::out!("{}", self.agent.ui.warn(&format!("{e:#}")));
             }
-            crate::tui::set_stats(self.agent.tui_stats());
+            crate::tui::set_stats(self.agent.stats());
         };
         save_history(&ed.history);
         idle(&mut self.agent);

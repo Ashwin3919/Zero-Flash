@@ -385,8 +385,11 @@ The project's own repository, index and branches are never written.
 ## 13. Front ends
 
 All front ends share `app::open_session` and `app::submit`, and receive `ui::Event`s:
-`Text`, `Thinking`, `Turn`, `ToolStart`, `ToolEnd`, `Status`, `Retry`, `Edit`, `Info`.
-`Display` prints them on a terminal and forwards them to an optional sink.
+`Text`, `Thinking`, `Turn`, `ToolStart`, `ToolEnd`, `Status`, `Retry`, `Edit`, `Info`, `Usage` (the session's numbers
+after each step, `ui::Stats`; the interface's footer shows them).
+`Display` prints them on a terminal and forwards them to an optional sink. It is the engine's only way out: the engine
+(`agent/`, `app.rs` and the blocks) never calls `tui`, `out!` or `println!` itself, so it runs the same with no terminal.
+`tests/layers.rs` fails the build if one of its files does.
 
 **Interface** (`tui/`, the default chat). The terminal stays in normal scrolling mode; a live area of a few lines is
 kept under the conversation. `print_above` lifts it (move up, clear to the end), prints complete lines, and draws it

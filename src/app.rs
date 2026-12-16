@@ -98,7 +98,7 @@ fn session_prompt(dir: &Path, workdir: &Path, interactive: bool) -> Result<(Stri
 
 /// A snapshot before a message. If it takes more than a moment (a big folder's first one), say so, so the chat
 /// is not taken for frozen.
-fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str) -> Result<String> {
+fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str, ui: &ui::Display) -> Result<String> {
     if snapshots::off_here(work).is_some() {
         return Err(anyhow::anyhow!("snapshots are off here"));
     }
@@ -108,8 +108,7 @@ fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str) -> Result<St
         let mut told = false;
         while !job.is_finished() {
             if !told && started.elapsed() > std::time::Duration::from_millis(800) {
-                let note = "saving a snapshot of the files for /undo…";
-                if crate::tui::active() { crate::tui::hint(note) } else { crate::out!("\x1b[2m{note}\x1b[0m") }
+                ui.hint("saving a snapshot of the files for /undo…");
                 told = true;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -125,9 +124,9 @@ pub fn submit(agent: &mut Agent, text: &str, images: &[(String, String)]) -> Res
     if agent.cfg.bool("snapshots", true) {
         let work = agent.cfg.workdir();
         if let Some(why) = snapshots::off_notice(&work) {
-            crate::out!("\x1b[2msnapshots are off ({why}), so /undo and /diff won't work. Start flash in a project folder to have them.\x1b[0m");
+            agent.ui.note(&format!("snapshots are off ({why}), so /undo and /diff won't work. Start flash in a project folder to have them."));
         }
-        if let Err(e) = checkpoint_telling(&work, &agent.session.dir, text) {
+        if let Err(e) = checkpoint_telling(&work, &agent.session.dir, text, &agent.ui) {
             agent.session.journal("snapshot_failed", json!({"error": e.to_string()}));
         }
     }

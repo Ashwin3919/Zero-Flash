@@ -455,3 +455,17 @@ fn the_first_message_names_mcp_servers_and_this_binary() {
     assert!(first.contains(&format!("{bin} mcp call")), "MCP is reached through this binary: {first}");
     assert!(first.contains(&format!("{bin} sub")), "helpers too: {first}");
 }
+
+/// Notes about the files look as they always have: started in the home folder, the "snapshots are off" note is a
+/// dim line on stderr, even with -q, and stdout still holds only the answer.
+#[test]
+fn the_snapshots_off_note_prints_as_it_always_has() {
+    let dir = Scratch::new("snapnote");
+    let mock = Mock::start(vec![answer("ok")]);
+    let out = flash_cmd(&dir, &mock).env("HOME", dir.work()).args(["-q", "-p", "hello"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("\x1b[2msnapshots are off (this is your home folder), so /undo and /diff won't work. \
+Start flash in a project folder to have them.\x1b[0m\n"), "{stderr:?}");
+}
