@@ -290,7 +290,10 @@ fn the_web_settings_page_reads_and_saves_settings() {
         .spawn()
         .unwrap();
     let mut first = String::new();
-    std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut first).unwrap();
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    stderr.read_line(&mut first).unwrap();
+    // keep reading: with the pipe closed, the rest of the banner would end the server (SIGPIPE) before a request
+    std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
     let url = first.split_whitespace().find(|w| w.starts_with("http://")).expect(&first).to_string();
     let (base, token) = url.split_once("/?t=").unwrap();
     let (base, token) = (base.to_string(), token.to_string());
