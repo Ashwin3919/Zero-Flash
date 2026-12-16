@@ -1,0 +1,22 @@
+{
+  "name": "flash-sdk",
+  "version": "0.1.0",
+  "description": "Run flash, the coding agent, from Node: a task in, events and a result out.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": ["index.js", "index.d.ts", "README.md"],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/sdk.test.js"
+  }
+}
