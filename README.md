@@ -86,12 +86,13 @@ repository, or changes any other way, is not used until you run `/prompt trust` 
 it changed. Small SDKs for Python and Node wrap it, for scripts, CI jobs and agents in the cloud:
 
 ```python
-from flash_sdk import run
+from flash_agent_sdk import run
 result = run("fix the failing test", workdir="/repo", permissions="yolo", sandbox="workspace-write")
 print(result.status, result.summary, result.files_changed)
 ```
 
-See [docs/SDK.md](docs/SDK.md).
+Code written for the Codex SDK moves over by changing the import: the SDKs also have its classes, events and
+results ([docs/FROM-CODEX.md](docs/FROM-CODEX.md)). See [docs/SDK.md](docs/SDK.md).
 
 ## Safety
 
@@ -112,6 +113,7 @@ flash runs real commands with your permissions.
 - [Website](https://ashwin3919.github.io/Zero-Flash/): what flash is, how to install it, and the main commands on one page
 - [Reference](docs/REFERENCE.md): every chat command, CLI command, config key, and how to add skills, MCP servers and hooks
 - [SDK](docs/SDK.md): run flash from Python, Node or any language, with no terminal
+- [From Codex](docs/FROM-CODEX.md): move code written for the Codex SDK to flash
 - [Architecture](docs/ARCHITECTURE.md): how flash works inside, for people changing the code
 - [Comparison](docs/COMPARISON.md): flash and Claude Code on the same model and tasks: speed, tokens, cost, quality
 

@@ -36,6 +36,6 @@ jobs:
       - name: Python SDK tests
         run: python3 -m unittest discover -s sdk/python/tests
       - name: Node SDK tests
-        run: node --test sdk/typescript/test/sdk.test.js
+        run: node --test sdk/typescript/test/sdk.test.js sdk/typescript/test/flash.test.js
       - name: Release build
         run: cargo build --release --locked
