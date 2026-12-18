@@ -169,6 +169,15 @@ footer a:hover { color: var(--ink); }
 h3.lang { font: 500 14px var(--mono); color: var(--mute); margin: 36px 0 12px; }
 .code .del { color: var(--pink); }
 .code .add { color: var(--cyan); }
-.hero.short { height: 78vh; height: 78svh; min-height: 540px; }
-.hero.short h1 { font-size: clamp(64px, 12vw, 160px); }
-.hero.short .tag { max-width: 30ch; }
+
+/* ---------- the CLI | SDK switch ---------- */
+.views { position: sticky; top: 16px; z-index: 5; display: flex; justify-content: center; margin-top: 64px; pointer-events: none; }
+.switch { display: inline-flex; gap: 2px; padding: 4px; pointer-events: auto;
+          border: 1px solid rgba(232, 236, 244, .18); border-radius: 999px;
+          background: rgba(8, 12, 24, .82); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.switch a { font: 500 14px var(--sans); letter-spacing: -.005em; text-decoration: none; padding: 7px 22px; border-radius: 999px; color: var(--mute); transition: color .2s, background .2s; }
+.switch a:hover { color: var(--ink); }
+.switch a[aria-selected="true"] { background: var(--ink); color: var(--bg); }
+[data-view] > .facts:first-child { padding-top: 56px; }
+[data-view], main section { scroll-margin-top: 80px; }
+.note.next { margin-top: 96px; }
