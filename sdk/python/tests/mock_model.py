@@ -30,6 +30,7 @@ class Mock:
     def __init__(self, replies):
         self.replies = list(replies)
         self.requests = []
+        self.headers = []
         mock = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -39,6 +40,7 @@ class Mock:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 mock.requests.append(json.loads(body or b"null"))
+                mock.headers.append(dict(self.headers))
                 reply = mock.replies.pop(0) if mock.replies else (500, '{"error": "no more replies"}')
                 if isinstance(reply, tuple):
                     self.send_response(reply[0])

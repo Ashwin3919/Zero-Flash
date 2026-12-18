@@ -4,7 +4,18 @@ The SDK starts the `flash` binary with `--json` and reads its events. The binary
 bash tool, permissions, the sandbox, MCP servers and helpers (the model reaches the last two by running the binary
 again), so a run here is exactly a `flash -p` run.
 
-    from flash_sdk import run, stream
+Two ways in: `run`/`stream` below (flash's own events and result), or the `Flash` class, which has the same shape
+as the Codex SDK (openai-codex) so code written for Codex moves over by changing the import:
+
+    from flash_agent_sdk import Flash
+
+    with Flash() as flash:
+        thread = flash.thread_start(cwd="/repo", sandbox=Sandbox.workspace_write)
+        print(thread.run("fix the failing test").final_response)
+
+The simple way:
+
+    from flash_agent_sdk import run, stream
 
     result = run("fix the failing test", workdir="/repo", permissions="yolo", sandbox="workspace-write")
     print(result.status, result.summary, result.files_changed)
@@ -18,24 +29,46 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
-__all__ = ["run", "stream", "Result", "FlashError"]
+from ._common import FlashError, find_binary
+from ._threads import (
+    AgentMessageThreadItem,
+    ApprovalMode,
+    AsyncFlash,
+    AsyncThread,
+    AsyncTurnHandle,
+    CommandExecutionThreadItem,
+    FileChangeThreadItem,
+    Flash,
+    FlashConfig,
+    ImageInput,
+    LocalImageInput,
+    Notification,
+    ReasoningThreadItem,
+    Sandbox,
+    TextInput,
+    Thread,
+    ThreadTokenUsage,
+    TokenUsageBreakdown,
+    TurnError,
+    TurnHandle,
+    TurnResult,
+    TurnStatus,
+)
+
+__all__ = [
+    "run", "stream", "Result", "FlashError",
+    "Flash", "AsyncFlash", "FlashConfig", "Sandbox", "ApprovalMode", "Thread", "AsyncThread", "TurnHandle",
+    "AsyncTurnHandle", "TurnResult", "TurnStatus", "TurnError", "ThreadTokenUsage", "TokenUsageBreakdown",
+    "Notification", "TextInput", "ImageInput", "LocalImageInput", "AgentMessageThreadItem", "ReasoningThreadItem",
+    "CommandExecutionThreadItem", "FileChangeThreadItem",
+]
 __version__ = "0.1.0"
-
-
-class FlashError(Exception):
-    """flash stopped without a result: a bad option, a missing binary, a session that cannot be opened."""
-
-    def __init__(self, message: str, exit_code: Optional[int] = None, stderr: str = ""):
-        super().__init__(message)
-        self.exit_code = exit_code
-        self.stderr = stderr
 
 
 @dataclass
@@ -66,13 +99,6 @@ class Result:
         return cls(**known, events=events, stderr=stderr)
 
 
-def _binary(binary: Optional[str]) -> str:
-    b = binary or os.environ.get("FLASH_BIN") or shutil.which("flash")
-    if not b:
-        raise FlashError("flash is not installed: put it on PATH, set FLASH_BIN, or pass binary=")
-    return b
-
-
 def _argv(
     task: Optional[str],
     *,
@@ -92,7 +118,7 @@ def _argv(
     resume: Optional[str],
     settings: Optional[Dict[str, Any]],
 ) -> List[str]:
-    argv = [_binary(binary), "--json"]
+    argv = [find_binary(binary), "--json"]
     flags = [("--model", model), ("--provider", provider), ("--api-base", api_base), ("--api-key-env", api_key_env),
              ("--effort", effort), ("--workdir", workdir), ("--permissions", permissions), ("--sandbox", sandbox),
              ("--max-turns", max_turns), ("--max-cost", max_cost), ("--session-dir", session_dir), ("--resume", resume)]
