@@ -37,8 +37,8 @@
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
     W = cv.clientWidth; H = cv.clientHeight;
-    // Lift the moving ridges out of the valley, leaving room below the buttons.
-    horizon = Math.max(H * .73, H * .92 - landscape.clientHeight * .35);
+    // Keep a visible band of moving mist above the foreground on every crop.
+    horizon = Math.max(H * .66, H * .84 - landscape.clientHeight * .35);
     cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     const mr = moonEl.getBoundingClientRect(), cr = cv.getBoundingClientRect();
@@ -86,8 +86,8 @@
     return sp;
   };
   const aurBands = [
-    { y: .16, sp: aurSprite('65,201,255'), v: .085, ph: 0 },
-    { y: .25, sp: aurSprite('139,114,255'), v: .063, ph: 2.1 }
+    { y: .095, sp: aurSprite('65,201,255'), v: .085, ph: 0 },
+    { y: .165, sp: aurSprite('139,114,255'), v: .063, ph: 2.1 }
   ];
   function drawAurora(t, boost) {
     const w = aur.width, h = aur.height;
@@ -95,11 +95,12 @@
     actx.clearRect(0, 0, w, h);
     for (const b of aurBands) {
       for (let x = 0; x < w; x++) {
-        const X = x * AUR_SCALE;
-        const top = h * (b.y + .06 * Math.sin(X * .0021 + t * b.v * 2 + b.ph) + .035 * Math.sin(X * .0057 - t * b.v * 3.1));
-        const len = h * (.2 + .08 * Math.sin(X * .0033 + t * b.v * 1.7 + b.ph));
+        // Fit a full wave across narrow screens so the bright part stays in view.
+        const X = x / w * Math.max(W, 1500);
+        const top = h * (b.y + .035 * Math.sin(X * .0021 + t * b.v * 2 + b.ph) + .022 * Math.sin(X * .0057 - t * b.v * 3.1));
+        const len = h * (.16 + .05 * Math.sin(X * .0033 + t * b.v * 1.7 + b.ph));
         const a = .5 + .5 * Math.sin(X * .0042 + t * b.v * 2.6 + b.ph * 1.3);
-        actx.globalAlpha = Math.min(1, a * a * (.72 + boost * .28));
+        actx.globalAlpha = .14 + a * a * (.58 + boost * .28);
         actx.drawImage(b.sp, 0, 0, 1, 64, x, top, 1, len);
       }
     }
@@ -169,8 +170,8 @@
     g.addColorStop(0, '#040a20');
     g.addColorStop(.36, '#0f2052');
     g.addColorStop(.66, '#293d8c');
-    g.addColorStop(.84, '#715fa9');
-    g.addColorStop(.94, '#de8c9f');
+    g.addColorStop(.86, '#635299');
+    g.addColorStop(.96, '#de8c9f');
     g.addColorStop(1, '#ffc895');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
@@ -258,7 +259,9 @@
       ctx.lineTo(W, H);
       ctx.closePath();
       // Fade each ridge into the mist in the valley below it.
-      const mist = ctx.createLinearGradient(0, horizon + (L[0] - .07) * H, 0, horizon + L[0] * H);
+      const base = horizon + L[0] * H;
+      const fadeEnd = i === ridges.length - 1 ? horizon + .18 * H : base;
+      const mist = ctx.createLinearGradient(0, base - .07 * H, 0, fadeEnd);
       mist.addColorStop(0, L[4]);
       mist.addColorStop(1, i === 0 ? '#dda0b6' : '#8596db');
       ctx.fillStyle = mist;
