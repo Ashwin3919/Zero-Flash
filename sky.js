@@ -5,13 +5,16 @@
   const ctx = cv.getContext('2d');
   const aur = document.createElement('canvas');
   const actx = aur.getContext('2d');
-  const title = document.getElementById('title');
+  const motion = document.getElementById('motion');
+  const landscape = document.querySelector('.landscape');
   const moonEl = document.getElementById('moon');
   const moonLit = document.getElementById('moonlit');
   let lastLit = '0';
   let moon = { x: 0, y: 0, r: 0 };
   let shoot = null, nextShoot = 7;
   const still = matchMedia('(prefers-reduced-motion: reduce)');
+  let paused = still.matches;
+  let horizon;
   const AUR_SCALE = 5;
 
   let W = 0, H = 0, DPR = 1;
@@ -24,10 +27,9 @@
 
   // far to near: [base y, height, horizontal scale, pan px/s, colour, octaves, seed]
   const ridges = [
-    [.66, .30, 420, 3.2, '#16274d', 5, 1],
-    [.75, .24, 300, 7,   '#0f1c3b', 5, 2],
-    [.85, .19, 210, 13,  '#0a1329', 5, 3],
-    [.95, .10, 46,  22,  '#05090f', 3, 4]   // pine line
+    [.035, .105, 240, 3.2, '#8871a4', 7, 1],
+    [.055, .105, 200, 7,   '#525594', 7, 2],
+    [.07, .095, 140, 13,  '#303e77', 5, 3]
   ];
 
   function rand(seed) { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
@@ -35,6 +37,7 @@
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
     W = cv.clientWidth; H = cv.clientHeight;
+    horizon = H - landscape.clientHeight * .35;
     cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     const mr = moonEl.getBoundingClientRect(), cr = cv.getBoundingClientRect();
@@ -42,25 +45,28 @@
     aur.width = Math.ceil(W / AUR_SCALE); aur.height = Math.ceil(H / AUR_SCALE);
 
     const r = rand(7);
-    const n = Math.round(W * H / 5200);
+    const n = Math.round(W * H / 3050);
     stars = Array.from({ length: n }, () => ({
       x: r() * W, y: r() * H * .72, s: r() < .9 ? .5 + r() * .8 : 1.2 + r() * .8,
       p: r() * 6.28, f: .4 + r() * 1.4
     }));
-    const cols = ['#ff3b1f', '#ff8a1f', '#ff2d55', '#ffd65a', '#ffffff', '#ffd65a', '#ffffff'];
-    const mobile = W < 700;
-    sparkles = [
-      [.84, .14, 26], [.72, .30, 13], [.93, .40, 17], [.62, .10, 9], [.78, .52, 10],
-      [.97, .18, 8], [.55, .22, 7], [.88, .62, 8]
-    ].slice(0, mobile ? 5 : 8).map(([x, y, s], i) => ({
-      x: x * W, y: y * H, s: s * (mobile ? .75 : 1), c: cols[i % cols.length], d: 2.6 + (i % 4) * .45, w: i * .9
+    const cols = ['#ffda79', '#ffe8c9', '#a6daff', '#fff', '#ffbc6e'];
+    const mobile = W < 1000;
+    const points = mobile ? [
+      [.11, .21, 17], [.72, .13, 9], [.92, .4, 10], [.1, .63, 12], [.07, .48, 9]
+    ] : [
+      [.18, .33, 25], [.81, .42, 22], [.93, .3, 15], [.39, .16, 11], [.71, .18, 15],
+      [.11, .56, 13], [.08, .23, 12], [.21, .5, 11], [.91, .54, 9], [.56, .12, 9]
+    ];
+    sparkles = points.map(([x, y, s], i) => ({
+      x: x * W, y: y * H, s, c: cols[i % cols.length], d: 2.6 + (i % 4) * .45, w: i * .9
     }));
   }
 
   function ridgeY(L, px, t) {
     const [base, amp, scale, speed, , oct, seed] = L;
     const k = Math.max(.55, Math.min(1.2, W / 1400));
-    return H * base - fbm((px + t * speed) / (scale * k), seed, oct) * amp * H;
+    return horizon + H * base - fbm((px + t * speed) / (scale * k), seed, oct) * amp * H;
   }
 
   // each aurora band is a tiny pre-drawn strip (1 px wide, soft top and tail),
@@ -79,8 +85,8 @@
     return sp;
   };
   const aurBands = [
-    { y: .20, sp: aurSprite('80,220,255'), v: .05, ph: 0 },
-    { y: .30, sp: aurSprite('139,114,255'), v: .037, ph: 2.1 }
+    { y: .24, sp: aurSprite('65,201,255'), v: .05, ph: 0 },
+    { y: .35, sp: aurSprite('139,114,255'), v: .037, ph: 2.1 }
   ];
   function drawAurora(t, boost) {
     const w = aur.width, h = aur.height;
@@ -120,9 +126,8 @@
   let nextFlash = 4.5, flash = null;
   function makeBolt(t) {
     const r = rand(Math.floor(t * 1000) + 3);
-    // strike in the open sky on the right, never through the title or the moon
-    let x0 = W * (.64 + r() * .28);
-    if (Math.abs(x0 - moon.x) < 120) x0 = Math.min(W * .94, moon.x + 160);
+    // strike in the open sky to the left of the moon
+    const x0 = W * (W < 820 ? .035 + r() * .05 : .06 + r() * .13);
     const endY = ridgeY(ridges[0], x0, t) + 4;
     const pts = [[x0, -10]];
     let x = x0, y = -10;
@@ -159,17 +164,20 @@
     const env = flash ? flashEnv(t - flash.t0) : 0;
 
     // sky
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#03050b');
-    g.addColorStop(.55, '#08112a');
-    g.addColorStop(.8, '#13234a');
+    const g = ctx.createLinearGradient(0, 0, 0, horizon);
+    g.addColorStop(0, '#040a20');
+    g.addColorStop(.36, '#0f2052');
+    g.addColorStop(.66, '#293d8c');
+    g.addColorStop(.84, '#715fa9');
+    g.addColorStop(.94, '#de8c9f');
+    g.addColorStop(1, '#ffc895');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
 
     // stars drift very slowly and twinkle
     for (const s of stars) {
       const x = ((s.x - t * 1.1) % W + W) % W;
-      const a = .35 + .4 * Math.sin(t * s.f + s.p) + env * .3;
+      const a = .52 + .42 * Math.sin(t * s.f + s.p) + env * .3;
       ctx.fillStyle = `rgba(220,230,255,${Math.max(.05, Math.min(1, a)).toFixed(3)})`;
       ctx.fillRect(x, s.y, s.s, s.s);
     }
@@ -236,16 +244,11 @@
     // ridges, far to near, with haze between
     for (let i = 0; i < ridges.length; i++) {
       const L = ridges[i];
-      const step = i === 3 ? 3 : 4;
+      const step = 2;
       ctx.beginPath();
       ctx.moveTo(0, H);
       for (let x = 0; x <= W + step; x += step) {
-        let y = ridgeY(L, x, t);
-        if (i === 3) {                       // jagged pines on the near line
-          const sx = x + t * L[3];
-          y -= Math.abs(Math.sin(sx * .21)) * Math.abs(Math.sin(sx * .053)) * H * .028;
-        }
-        ctx.lineTo(x, y);
+        ctx.lineTo(x, ridgeY(L, x, t));
       }
       ctx.lineTo(W, H);
       ctx.closePath();
@@ -254,14 +257,6 @@
       if (env > .01 && i === 0) {             // the far ridge catches the light
         ctx.fillStyle = `rgba(255,200,140,${(env * .07).toFixed(3)})`;
         ctx.fill();
-      }
-      if (i < 3) {
-        const top = H * (L[0] - .05);
-        const hz = ctx.createLinearGradient(0, top, 0, H * (L[0] + .1));
-        hz.addColorStop(0, 'rgba(40,64,130,0)');
-        hz.addColorStop(1, 'rgba(40,64,130,.16)');
-        ctx.fillStyle = hz;
-        ctx.fillRect(0, top, W, H - top);
       }
     }
 
@@ -285,17 +280,36 @@
     raf = requestAnimationFrame(tick);
   }
   function start() {
-    cancelAnimationFrame(raf); last = null;
-    if (still.matches || !visible) { frame(t || 40); return; }
+    cancelAnimationFrame(raf);
+    last = null;
+    if (paused || !visible || document.hidden) return;
     raf = requestAnimationFrame(tick);
   }
 
+  function setPaused(value) {
+    paused = value;
+    document.body.classList.toggle('paused', paused);
+    motion.title = paused ? 'Play animation' : 'Pause animation';
+    motion.setAttribute('aria-label', motion.title);
+    if (paused) {
+      flash = null;
+      shoot = null;
+      frame(t);
+    }
+    start();
+  }
+
   resize();
-  addEventListener('resize', () => { resize(); if (still.matches || !visible) frame(t || 40); });
-  still.addEventListener('change', start);
-  document.addEventListener('visibilitychange', () => { document.hidden ? cancelAnimationFrame(raf) : start(); });
-  // stop drawing once the hero is scrolled away
-  new IntersectionObserver(([e]) => { visible = e.isIntersecting; visible ? start() : cancelAnimationFrame(raf); })
-    .observe(cv);
-  start();
+  setPaused(paused);
+  motion.addEventListener('click', () => setPaused(!paused));
+  still.addEventListener('change', () => setPaused(still.matches));
+  new ResizeObserver(() => {
+    resize();
+    frame(t);
+  }).observe(cv);
+  document.addEventListener('visibilitychange', start);
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    start();
+  }).observe(cv);
 }

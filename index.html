@@ -3,22 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>flash: bash is all it needs</title>
+<title>flash — A tiny coding agent for your terminal</title>
 <meta name="description" content="flash: a small, fast coding agent written in Rust. One tool, a short prompt, 5 ms startup. Use it in the terminal, or from Python and Node with the SDK.">
-<link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/pixelify-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
 <header class="hero" id="top">
   <canvas id="sky" aria-hidden="true"></canvas>
-  <nav>
-    <a href="#top"><svg class="bolt" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ffd65a" d="M13.5 1 4 13.5h6.5L9 23l10-13h-6.8L13.5 1z"/></svg>flash</a>
-    <a class="me" href="https://github.com/Ashwin3919/Zero-Flash" aria-label="flash on GitHub, by Ashwin Shirke"><span class="avatar"><img src="https://github.com/Ashwin3919.png?size=96" alt="" width="26" height="26" onerror="this.parentNode.style.display='none'"></span><svg class="ghm" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
-  </nav>
-  <div class="copy">
-    <h1 id="title">flash<span class="moon" id="moon" aria-hidden="true"><span class="lit" id="moonlit"></span><svg viewBox="0 0 100 100">
+  <img class="landscape" src="lookout.webp" alt="" fetchpriority="high">
+  <span class="moon" id="moon" aria-hidden="true"><span class="lit" id="moonlit"></span><svg viewBox="0 0 100 100">
       <defs>
         <radialGradient id="mface" cx="38%" cy="34%" r="70%">
           <stop offset="0" stop-color="#fffdf4"/><stop offset=".55" stop-color="#e9ecf4"/><stop offset="1" stop-color="#aab6d4"/>
@@ -33,80 +29,112 @@
         <circle cx="30" cy="38" r="4"/><circle cx="50" cy="80" r="3.5"/>
       </g>
       <circle cx="50" cy="50" r="48" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1"/>
-    </svg></span></h1>
-    <p class="tag">Bash is all it needs. A small coding agent in one Rust binary, for your terminal or your code.</p>
+    </svg></span>
+  <nav class="wrap" aria-label="Main">
+    <a class="brand" href="#top"><span class="bolt" aria-hidden="true"></span>flash</a>
+    <a class="wide" href="#features">Features</a>
+    <a class="wide" href="#commands">Commands</a>
+    <a href="#sdk">SDK</a>
+    <a class="github" href="https://github.com/Ashwin3919/Zero-Flash"><svg class="ghm" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub <span aria-hidden="true">↗</span></a>
+  </nav>
+  <div class="copy">
+    <h1 id="title"><span class="bolt" aria-hidden="true"></span>flash</h1>
+    <p class="tag">A tiny coding agent for your terminal.</p>
+    <p class="sub">One Rust binary. One tool. Just Bash.</p>
     <div class="cta">
-      <a class="btn solid" href="#install">Install</a>
-      <a class="btn" href="#sdk">SDK</a>
-      <a class="btn" href="https://github.com/Ashwin3919/Zero-Flash">Source</a>
+      <a class="btn solid" href="#install"><span aria-hidden="true">&gt;_</span> Install flash</a>
+      <a class="btn" href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/REFERENCE.md">Read docs <span aria-hidden="true">↗</span></a>
     </div>
   </div>
-  <a class="scroll" href="#views">scroll ↓</a>
+  <a class="scroll" href="#cli" aria-label="Explore the CLI"></a>
+  <button id="motion" type="button" aria-label="Pause animation" title="Pause animation"></button>
 </header>
 
-<main>
-  <div class="views" id="views"><nav class="switch" role="tablist" aria-label="Show"><a href="#cli" role="tab" data-for="cli" aria-selected="true">CLI</a><a href="#sdk" role="tab" data-for="sdk" aria-selected="false">SDK</a></nav></div>
+<main class="wrap">
+  <div class="views" id="views">
+    <nav class="switch" aria-label="Guide">
+      <a href="#cli" data-for="cli" aria-current="true">CLI</a>
+      <a href="#sdk" data-for="sdk">SDK</a>
+    </nav>
+    <nav aria-label="CLI sections" data-links="cli">
+      <a href="#install">Install</a><a href="#features">Features</a><a href="#models">Models</a><a href="#measured">Benchmark</a><a href="#commands">Commands</a>
+    </nav>
+    <nav aria-label="SDK sections" data-links="sdk" hidden>
+      <a href="#sdk-start">Setup</a><a href="#sdk-codex">From Codex</a><a href="#sdk-features">Features</a><a href="#sdk-cloud">Cloud</a><a href="#sdk-json">JSON</a>
+    </nav>
+    <a class="top" href="#top" aria-label="Back to top">↑</a>
+  </div>
 
   <div id="cli" data-view="cli">
     <div class="facts" id="about">
       <div><b>5 ms</b><span>to start</span></div>
       <div><b>~10 MB</b><span>memory per agent</span></div>
-      <div><b>1 tool</b><span>bash, nothing else</span></div>
-      <div><b>MIT</b><span>open source, Rust</span></div>
+      <div><b>1 tool</b><span>Bash</span></div>
+      <div><b>MIT</b><span>open source</span></div>
     </div>
 
-    <section>
-      <p class="lead">flash gives the model one tool, <code>bash</code>, a short prompt, and a transcript it can edit to manage its own context. Everything else is up to the model.</p>
-    </section>
-
     <section id="install">
-      <h2>Install</h2>
-      <div class="code">
-        <button class="copybtn" type="button">Copy</button>
-  <pre id="install-code"><i>$ </i>git clone https://github.com/Ashwin3919/Zero-Flash.git
+      <div>
+        <h2>Get flash running</h2>
+        <p>Grab the source and build it with Cargo. Run <code>flash doctor</code> to check your install.</p>
+        <p class="note">Requires Rust on macOS or Linux.</p>
+      </div>
+      <div>
+        <div class="code">
+          <header>Terminal<button class="copybtn" type="button">Copy</button></header>
+          <pre id="install-code"><i>$ </i>git clone https://github.com/Ashwin3919/Zero-Flash.git
 <i>$ </i>cd Zero-Flash
 <i>$ </i>cargo install --path .
 <i>$ </i>flash doctor</pre>
+        </div>
+        <p class="note">Open a project folder and type <code>flash</code>. The first run walks you through picking a model and setting up your key.</p>
       </div>
-      <p class="note">Needs Rust (<code>cargo</code>). macOS and Linux. Then run <code>flash</code> in any project folder; first setup takes about a minute.</p>
     </section>
 
     <section id="features">
-      <h2>What only flash does</h2>
+      <div>
+        <h2>Why just Bash?</h2>
+        <p>Your shell already knows how to search a repo, edit a file and run the tests. Give the model that shell, a short prompt and a transcript it can trim as it works.</p>
+        <p class="example"><code>flash "Find the failing test, explain why it broke and fix it."</code></p>
+        <p>Check its work with <code>/diff</code>. Changed your mind? Type <code>/undo</code> to roll back the last turn.</p>
+      </div>
       <dl class="list">
-        <div><dt>Edits its own settings</dt><dd>“Use the cheaper model” just works. Anything that limits what it may do still needs your yes.</dd></div>
+        <div><dt>Edits its own settings</dt><dd>Say “use the cheaper model” and flash updates its config. Permission changes still need your approval.</dd></div>
         <div><dt>Your system prompt</dt><dd>Per folder or global. <code>/restart</code> reloads it without losing the chat.</dd></div>
-        <div><dt>A judge for small asks</dt><dd>Low-risk approvals go to your cheap model. <code>sudo</code>, pushes and outside deletes always ask you.</dd></div>
+        <div><dt>Command approvals</dt><dd>In auto mode, a cheaper model reviews low-risk commands. You decide on <code>sudo</code>, pushes and deletes outside your project.</dd></div>
         <div><dt>Background helpers</dt><dd><code>/subtask</code> starts a helper while you keep chatting.</dd></div>
         <div><dt>Tokens you can see</dt><dd><code>/status</code> charts input, cache, output and context per message.</dd></div>
-        <div><dt>Safe by default</dt><dd>Permission modes, an optional sandbox, and <code>/undo</code> snapshots that never touch your repository.</dd></div>
+        <div><dt>You control the edits</dt><dd>Permission modes, an optional sandbox, and <code>/undo</code> snapshots that never touch your repository.</dd></div>
       </dl>
     </section>
 
     <section id="models">
-      <h2>Any model</h2>
+      <h2>Pick your model</h2>
       <dl class="list">
         <div><dt>Your service</dt><dd>Anthropic, OpenRouter, OpenAI, Ollama, or any OpenAI-compatible endpoint. Setup takes about a minute.</dd></div>
-        <div><dt>A backup model</dt><dd>Used on its own when the main one is down or overloaded.</dd></div>
-        <div><dt>A cheap model for chores</dt><dd>Compaction, <code>/commit</code> messages and helper agents, so the main model is spent on the work.</dd></div>
+        <div><dt>A backup model</dt><dd>If your main model goes offline or gets overloaded, flash switches to your backup automatically.</dd></div>
+        <div><dt>Routine tasks</dt><dd>Choose a cheaper model to summarize long chats, write <code>/commit</code> messages and run helper agents.</dd></div>
         <div><dt>MCP servers and skills</dt><dd>Set once in <code>~/.flash</code>. The model reaches them through <code>bash</code>, like everything else.</dd></div>
       </dl>
     </section>
 
     <section id="measured">
-      <h2>Measured, not claimed</h2>
+      <div>
+        <h2>One task, two agents</h2>
+        <p>We asked flash and Claude Code three questions about a repository, then had each add a small feature using the same model. Both got all three answers right and passed all four hidden tests.</p>
+        <p class="note">One run each in December 2026. Shorter bars are better. <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/COMPARISON.md">See the benchmark →</a></p>
+      </div>
       <div class="bars" id="bars"></div>
-      <p class="small">Same model, repo and task in flash and Claude Code; both got every answer and hidden test right. One run each, December 2026. Fewer is better. <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/COMPARISON.md">Full method →</a></p>
     </section>
 
     <section id="commands">
       <h2>Commands</h2>
       <div class="cmds">
-        <div><h3>shell</h3><table><tbody id="shell"></tbody></table></div>
-        <div><h3>in a chat</h3><table><tbody id="chat"></tbody></table></div>
+        <div><h3>In your shell</h3><table><tbody id="shell"></tbody></table></div>
+        <div><h3>In a chat</h3><table><tbody id="chat"></tbody></table></div>
       </div>
     </section>
-    <p class="note next">Running flash from a script, a CI job or the cloud? <a href="#sdk">The SDK →</a></p>
+    <p class="note">Running flash from a script, a CI job or the cloud? <a href="#sdk">The SDK →</a></p>
   </div>
 
   <div id="sdk" data-view="sdk" hidden>
@@ -117,39 +145,47 @@
       <div><b>$ / turn</b><span>cost of every turn</span></div>
     </div>
 
-    <section>
-      <p class="lead">A task in, events and a result out. Each thread is a flash session, so you can open it in the terminal later.</p>
-    </section>
-
     <section id="sdk-start">
-      <h2>Get started</h2>
-      <div class="code">
-        <button class="copybtn" type="button">Copy</button>
-  <pre><i>$ </i>git clone https://github.com/Ashwin3919/Zero-Flash.git
+      <div>
+        <h2>Run flash from code</h2>
+        <p>Start a task in Python or Node, stream the events and inspect the result. Each thread is a flash session you can open later in your terminal.</p>
+      </div>
+      <div>
+        <div class="code">
+          <header>
+            <select id="language" aria-label="SDK language">
+              <option value="python">Python</option>
+              <option value="node">Node.js</option>
+            </select>
+            <button class="copybtn" type="button">Copy</button>
+          </header>
+          <pre><i>$ </i>git clone https://github.com/Ashwin3919/Zero-Flash.git
 <i>$ </i>cd Zero-Flash
 <i>$ </i>cargo install --path .
-<i>$ </i>pip install ./sdk/python        <i># or: npm install ./sdk/typescript</i></pre>
-      </div>
-      <p class="note">The SDK runs the <code>flash</code> binary, so install that first and set up a model with <code>flash</code>. Python 3.8+ or Node 18+. Not on PyPI or npm yet.</p>
+<i>$ </i><span id="package-command">pip install ./sdk/python</span></pre>
+        </div>
+        <p class="note">Run <code>flash</code> once to set up a model. Use Python 3.8+ or Node 18+. Both packages install from source.</p>
 
-      <h3 class="lang">python</h3>
-      <div class="code">
-        <button class="copybtn" type="button">Copy</button>
-  <pre>from flash_agent_sdk import Flash, Sandbox
+        <div class="code lang" data-example="python">
+          <header>Python<button class="copybtn" type="button">Copy</button></header>
+          <pre>from flash_agent_sdk import Flash, Sandbox
 
-thread = Flash().thread_start(cwd="/repo", sandbox=Sandbox.workspace_write)
+thread = Flash().thread_start(
+    cwd="/repo",
+    sandbox=Sandbox.workspace_write,
+)
 
 result = thread.run("fix the failing test")
 print(result.final_response)
-print(result.flash["files_changed"], result.flash["cost_usd"])
+print(result.flash["files_changed"])
+print(result.flash["cost_usd"])
 
 result = thread.run("now add a test for it")    <i># same thread, same context</i></pre>
-      </div>
+        </div>
 
-      <h3 class="lang">node</h3>
-      <div class="code">
-        <button class="copybtn" type="button">Copy</button>
-  <pre>import { Flash } from "flash-agent-sdk";
+        <div class="code lang" data-example="node" hidden>
+          <header>Node.js<button class="copybtn" type="button">Copy</button></header>
+          <pre>import { Flash } from "flash-agent-sdk";
 
 const thread = new Flash().startThread({
   workingDirectory: "/repo",
@@ -161,30 +197,35 @@ for await (const event of events) {
   if (event.type === "item.completed") console.log(event.item);
   if (event.type === "turn.completed") console.log(event.flash.cost_usd);
 }</pre>
+        </div>
       </div>
     </section>
 
     <section id="sdk-codex">
-      <h2>From the Codex SDK</h2>
-      <p class="lead">The same classes, options, events and results. Change the import, keep the rest.</p>
-      <h3 class="lang">node</h3>
-      <div class="code">
-  <pre><span class="del">- import { Codex } from "@openai/codex-sdk";</span>
+      <div>
+        <h2>From the Codex SDK</h2>
+        <p>The same classes, options, events and results. Change the import, keep the rest.</p>
+      </div>
+      <div>
+        <h3 class="lang">Node.js</h3>
+        <div class="code">
+          <pre><span class="del">- import { Codex } from "@openai/codex-sdk";</span>
 <span class="add">+ import { Flash } from "flash-agent-sdk";</span>
 <span class="del">- const codex = new Codex();</span>
 <span class="add">+ const codex = new Flash();</span>
   const thread = codex.startThread();
   const turn = await thread.run("Diagnose the test failure");</pre>
-      </div>
-      <h3 class="lang">python</h3>
-      <div class="code">
-  <pre><span class="del">- from openai_codex import Codex, Sandbox</span>
+        </div>
+        <h3 class="lang">Python</h3>
+        <div class="code">
+          <pre><span class="del">- from openai_codex import Codex, Sandbox</span>
 <span class="add">+ from flash_agent_sdk import Flash as Codex, Sandbox</span>
   with Codex() as codex:
       thread = codex.thread_start(sandbox=Sandbox.workspace_write)
       result = thread.run("Say hello in one sentence.")</pre>
+        </div>
+        <p class="note">Then use any model flash supports, not only OpenAI's. Images and web search are not there yet. <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/FROM-CODEX.md">What maps to what →</a></p>
       </div>
-      <p class="note">Then use any model flash supports, not only OpenAI's. Images and web search are not there yet. <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/FROM-CODEX.md">What maps to what →</a></p>
     </section>
 
     <section id="sdk-features">
@@ -210,24 +251,28 @@ for await (const event of events) {
     </section>
 
     <section id="sdk-json">
-      <h2>Any language</h2>
-      <p class="lead">Underneath, it is one command. Read JSON lines from stdout.</p>
-      <div class="code">
-  <pre><i>$ </i>flash --json "fix the failing test"
+      <div>
+        <h2>Any language</h2>
+        <p>Underneath, it is one command. Read JSON lines from stdout.</p>
+      </div>
+      <div>
+        <div class="code">
+          <pre><i>$ </i>flash --json "fix the failing test"
 {"type": "turn", "turn": 1}
 {"type": "tool_start", "command": "cargo test", …}
 {"type": "tool_end", "exit": 101, "output": "…", …}
 {"type": "text", "delta": "Fixed: the test expected …"}
 {"type": "result", "status": "done", "cost_usd": 0.21, …}</pre>
+        </div>
+        <p class="note">Shortened here. Every event and option: <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/SDK.md">docs/SDK.md →</a></p>
       </div>
-      <p class="note">Shortened here. Every event and option: <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/SDK.md">docs/SDK.md →</a></p>
     </section>
-    <p class="note next">Want it in your terminal instead? <a href="#cli">The CLI →</a></p>
+    <p class="note">Want it in your terminal instead? <a href="#cli">The CLI →</a></p>
   </div>
 </main>
 
-<footer>
-  <span>flash 0.1.0 · MIT · by <a class="by" href="https://github.com/Ashwin3919"><img src="https://github.com/Ashwin3919.png?size=48" alt="" width="20" height="20" onerror="this.remove()">Ashwin Shirke</a></span>
+<footer class="wrap">
+  <span>flash v0.1.0 · MIT · by <a class="by" href="https://github.com/Ashwin3919"><img src="https://github.com/Ashwin3919.png?size=48" alt="" width="20" height="20" onerror="this.remove()">Ashwin Shirke</a></span>
   <nav>
     <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/REFERENCE.md">Reference</a>
     <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/ARCHITECTURE.md">Architecture</a>
@@ -268,50 +313,47 @@ for await (const event of events) {
     ['/status', 'tokens and context']
   ]);
 
+  const language = document.getElementById('language');
+  function showExample() {
+    document.getElementById('package-command').textContent = language.value === 'node'
+      ? 'npm install ./sdk/typescript'
+      : 'pip install ./sdk/python';
+    for (const example of document.querySelectorAll('[data-example]')) {
+      example.hidden = example.dataset.example !== language.value;
+    }
+  }
+  language.addEventListener('change', showExample);
+  showExample();
+
   for (const btn of document.querySelectorAll('.copybtn')) btn.addEventListener('click', async () => {
+    const code = btn.closest('.code').querySelector('pre');
     try {
-      await navigator.clipboard.writeText(btn.nextElementSibling.textContent.replace(/^\$ /gm, '').replace(/ +# or: .*$/gm, ''));
+      await navigator.clipboard.writeText(code.textContent.replace(/^\$ /gm, ''));
       btn.textContent = 'Copied';
-    } catch (e) { btn.textContent = 'Select and copy'; }
+    } catch {
+      const selection = window.getSelection();
+      selection.selectAllChildren(code);
+      btn.textContent = 'Copy manually';
+    }
     setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
   });
 
   /* ---------- CLI | SDK: the address (#cli, #sdk, or a section in either) picks the view ---------- */
-  const views = document.querySelectorAll('[data-view]');
+  const views = document.querySelectorAll('[data-view], [data-links]');
   const tabs = document.querySelectorAll('.switch a');
   let current = 'cli';
-  function route(scroll) {
-    const id = decodeURIComponent(location.hash.slice(1));
+  function route(behavior) {
+    const id = location.hash.slice(1);
     const el = id ? document.getElementById(id) : null;
     const home = el && el.closest('[data-view]');
     if (home) current = home.dataset.view;
-    for (const v of views) v.hidden = v.dataset.view !== current;
-    for (const t of tabs) t.setAttribute('aria-selected', String(t.dataset.for === current));
-    if (scroll && el) el.scrollIntoView();
+    for (const v of views) v.hidden = (v.dataset.view || v.dataset.links) !== current;
+    for (const t of tabs) t.setAttribute('aria-current', String(t.dataset.for === current));
+    if (el) el.scrollIntoView({ behavior });
   }
-  addEventListener('hashchange', () => route(true));
-  route(true);
+  addEventListener('hashchange', () => route('auto'));
+  route('instant');
 
-  /* ---------- a few sparkles down the page ---------- */
-  const shape = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 0C12.9 7.1 16.9 11.1 24 12C16.9 12.9 12.9 16.9 12 24C11.1 16.9 7.1 12.9 0 12C7.1 11.1 11.1 7.1 12 0Z"/></svg>';
-  const C = { warm: '#ff3b1f', sun: '#ff8a1f', pink: '#ff2d55', gold: '#ffd65a', white: '#ffffff' };
-  const sparks = {
-    '#install': [[102, 6, 22, C.sun, 3.3, .2], [96, 30, 10, C.pink, 2.7, 1.3]],
-    '#features': [[-6, 14, 16, C.gold, 3.1, .8], [104, 60, 24, C.warm, 3.6, 1.6]],
-    '#models': [[103, 30, 14, C.sun, 3.2, .6]],
-    '#measured': [[101, 8, 14, C.white, 2.6, .4]],
-    '#sdk-start': [[102, 6, 22, C.sun, 3.3, .2], [-5, 48, 12, C.pink, 2.7, 1.3]],
-    '#sdk-codex': [[103, 20, 16, C.gold, 3.1, .8]],
-    '#sdk-features': [[-6, 30, 18, C.warm, 3.6, 1.6]],
-    '#sdk-cloud': [[101, 12, 14, C.white, 2.6, .4]],
-    '#sdk-json': [[-5, 40, 20, C.pink, 3.4, 1.1], [103, 70, 12, C.gold, 2.8, 2]],
-    '#commands': [[-5, 40, 20, C.pink, 3.4, 1.1], [103, 18, 12, C.gold, 2.8, 2]]
-  };
-  for (const [sel, list] of Object.entries(sparks)) {
-    const el = document.querySelector(sel);
-    el.insertAdjacentHTML('afterbegin', list.map(([x, y, s, c, d, w]) =>
-      `<span class="spark" style="left:${x}%;top:${y}%;--s:${s}px;--c:${c};--d:${d}s;--w:${w}s">${shape}</span>`).join(''));
-  }
 }
 </script>
 <script src="sky.js"></script>
