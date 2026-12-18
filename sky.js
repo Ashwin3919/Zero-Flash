@@ -1,0 +1,301 @@
+/* the night sky behind the title: stars, aurora, moonlight, lightning, ridges */
+{
+  /* ---------- the night sky ---------- */
+  const cv = document.getElementById('sky');
+  const ctx = cv.getContext('2d');
+  const aur = document.createElement('canvas');
+  const actx = aur.getContext('2d');
+  const title = document.getElementById('title');
+  const moonEl = document.getElementById('moon');
+  const moonLit = document.getElementById('moonlit');
+  let lastLit = '0';
+  let moon = { x: 0, y: 0, r: 0 };
+  let shoot = null, nextShoot = 7;
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const AUR_SCALE = 5;
+
+  let W = 0, H = 0, DPR = 1;
+  let stars = [], sparkles = [];
+
+  // smooth 1-D noise, seeded, so ridges are drawn not pictured
+  const hash = (i, s) => { const x = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return x - Math.floor(x); };
+  const noise = (x, s) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return hash(i, s) * (1 - u) + hash(i + 1, s) * u; };
+  const fbm = (x, s, oct) => { let v = 0, a = .5, fr = 1, n = 0; for (let o = 0; o < oct; o++) { v += a * noise(x * fr, s + o * 17); n += a; a *= .5; fr *= 2.03; } return v / n; };
+
+  // far to near: [base y, height, horizontal scale, pan px/s, colour, octaves, seed]
+  const ridges = [
+    [.66, .30, 420, 3.2, '#16274d', 5, 1],
+    [.75, .24, 300, 7,   '#0f1c3b', 5, 2],
+    [.85, .19, 210, 13,  '#0a1329', 5, 3],
+    [.95, .10, 46,  22,  '#05090f', 3, 4]   // pine line
+  ];
+
+  function rand(seed) { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = cv.clientWidth; H = cv.clientHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const mr = moonEl.getBoundingClientRect(), cr = cv.getBoundingClientRect();
+    moon = { x: mr.left - cr.left + mr.width / 2, y: mr.top - cr.top + mr.height / 2, r: mr.width / 2 };
+    aur.width = Math.ceil(W / AUR_SCALE); aur.height = Math.ceil(H / AUR_SCALE);
+
+    const r = rand(7);
+    const n = Math.round(W * H / 5200);
+    stars = Array.from({ length: n }, () => ({
+      x: r() * W, y: r() * H * .72, s: r() < .9 ? .5 + r() * .8 : 1.2 + r() * .8,
+      p: r() * 6.28, f: .4 + r() * 1.4
+    }));
+    const cols = ['#ff3b1f', '#ff8a1f', '#ff2d55', '#ffd65a', '#ffffff', '#ffd65a', '#ffffff'];
+    const mobile = W < 700;
+    sparkles = [
+      [.84, .14, 26], [.72, .30, 13], [.93, .40, 17], [.62, .10, 9], [.78, .52, 10],
+      [.97, .18, 8], [.55, .22, 7], [.88, .62, 8]
+    ].slice(0, mobile ? 5 : 8).map(([x, y, s], i) => ({
+      x: x * W, y: y * H, s: s * (mobile ? .75 : 1), c: cols[i % cols.length], d: 2.6 + (i % 4) * .45, w: i * .9
+    }));
+  }
+
+  function ridgeY(L, px, t) {
+    const [base, amp, scale, speed, , oct, seed] = L;
+    const k = Math.max(.55, Math.min(1.2, W / 1400));
+    return H * base - fbm((px + t * speed) / (scale * k), seed, oct) * amp * H;
+  }
+
+  // each aurora band is a tiny pre-drawn strip (1 px wide, soft top and tail),
+  // stretched into place with drawImage, which every browser draws the same way
+  const aurSprite = c => {
+    const sp = document.createElement('canvas');
+    sp.width = 1; sp.height = 64;
+    const g2 = sp.getContext('2d');
+    const g = g2.createLinearGradient(0, 0, 0, 64);
+    g.addColorStop(0, `rgba(${c},0)`);
+    g.addColorStop(.12, `rgba(${c},.55)`);
+    g.addColorStop(.35, `rgba(${c},.35)`);
+    g.addColorStop(1, `rgba(${c},0)`);
+    g2.fillStyle = g;
+    g2.fillRect(0, 0, 1, 64);
+    return sp;
+  };
+  const aurBands = [
+    { y: .20, sp: aurSprite('80,220,255'), v: .05, ph: 0 },
+    { y: .30, sp: aurSprite('139,114,255'), v: .037, ph: 2.1 }
+  ];
+  function drawAurora(t, boost) {
+    const w = aur.width, h = aur.height;
+    actx.globalAlpha = 1;
+    actx.clearRect(0, 0, w, h);
+    for (const b of aurBands) {
+      for (let x = 0; x < w; x++) {
+        const X = x * AUR_SCALE;
+        const top = h * (b.y + .06 * Math.sin(X * .0021 + t * b.v * 2 + b.ph) + .035 * Math.sin(X * .0057 - t * b.v * 3.1));
+        const len = h * (.2 + .08 * Math.sin(X * .0033 + t * b.v * 1.7 + b.ph));
+        const a = .5 + .5 * Math.sin(X * .0042 + t * b.v * 2.6 + b.ph * 1.3);
+        actx.globalAlpha = Math.min(1, a * a * (.55 + boost * .4));
+        actx.drawImage(b.sp, 0, 0, 1, 64, x, top, 1, len);
+      }
+    }
+    actx.globalAlpha = 1;
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(aur, 0, 0, W, H);
+    ctx.restore();
+  }
+
+  function sparklePath(x, y, s, rot) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(s / 24, s / 24); ctx.translate(-12, -12);
+    ctx.beginPath();
+    ctx.moveTo(12, 0);
+    ctx.bezierCurveTo(12.9, 7.1, 16.9, 11.1, 24, 12);
+    ctx.bezierCurveTo(16.9, 12.9, 12.9, 16.9, 12, 24);
+    ctx.bezierCurveTo(11.1, 16.9, 7.1, 12.9, 0, 12);
+    ctx.bezierCurveTo(7.1, 11.1, 11.1, 7.1, 12, 0);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /* lightning: rare, short, soft */
+  let nextFlash = 4.5, flash = null;
+  function makeBolt(t) {
+    const r = rand(Math.floor(t * 1000) + 3);
+    // strike in the open sky on the right, never through the title or the moon
+    let x0 = W * (.64 + r() * .28);
+    if (Math.abs(x0 - moon.x) < 120) x0 = Math.min(W * .94, moon.x + 160);
+    const endY = ridgeY(ridges[0], x0, t) + 4;
+    const pts = [[x0, -10]];
+    let x = x0, y = -10;
+    const steps = 14;
+    for (let i = 1; i <= steps; i++) {
+      y = -10 + (endY + 10) * i / steps;
+      x += (r() - .5) * W * .035;
+      pts.push([x, y]);
+    }
+    const bi = 4 + Math.floor(r() * 4);
+    const branch = [pts[bi]];
+    let bx = pts[bi][0], by = pts[bi][1];
+    const dir = r() < .5 ? -1 : 1;
+    for (let i = 0; i < 5; i++) { bx += dir * (8 + r() * 18); by += 14 + r() * 16; branch.push([bx, by]); }
+    return { t0: t, pts, branch };
+  }
+  function flashEnv(dt) {
+    // two quick pulses then a soft fade, about 0.7 s in all
+    if (dt < 0 || dt > .9) return 0;
+    const p1 = Math.exp(-((dt - .04) ** 2) / .0016);
+    const p2 = .75 * Math.exp(-((dt - .2) ** 2) / .0025);
+    const tail = dt > .2 ? .35 * Math.exp(-(dt - .2) * 6) : 0;
+    return Math.min(1, p1 + p2 + tail);
+  }
+  function strokePath(pts, width, alpha, rgb) {
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.lineWidth = width;
+    ctx.strokeStyle = `rgba(${rgb},${alpha})`;
+    ctx.stroke();
+  }
+
+  function frame(t) {
+    const env = flash ? flashEnv(t - flash.t0) : 0;
+
+    // sky
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#03050b');
+    g.addColorStop(.55, '#08112a');
+    g.addColorStop(.8, '#13234a');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // stars drift very slowly and twinkle
+    for (const s of stars) {
+      const x = ((s.x - t * 1.1) % W + W) % W;
+      const a = .35 + .4 * Math.sin(t * s.f + s.p) + env * .3;
+      ctx.fillStyle = `rgba(220,230,255,${Math.max(.05, Math.min(1, a)).toFixed(3)})`;
+      ctx.fillRect(x, s.y, s.s, s.s);
+    }
+
+    drawAurora(t, env);
+
+    // moonlight washing the sky around the moon
+    if (moon.r) {
+      const mg = ctx.createRadialGradient(moon.x, moon.y, moon.r, moon.x, moon.y, moon.r * 14);
+      mg.addColorStop(0, `rgba(150,175,255,${(.16 + env * .1).toFixed(3)})`);
+      mg.addColorStop(.35, 'rgba(110,140,240,.05)');
+      mg.addColorStop(1, 'rgba(110,140,240,0)');
+      ctx.fillStyle = mg;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // a shooting star now and then
+    if (shoot) {
+      const k = (t - shoot.t0) / shoot.dur;
+      if (k >= 1) shoot = null;
+      else {
+        const e = k * k * (3 - 2 * k);
+        const hx = shoot.x + shoot.dx * e, hy = shoot.y + shoot.dy * e;
+        const len = 120 * Math.sin(Math.PI * k);
+        const n = Math.hypot(shoot.dx, shoot.dy);
+        const tx = hx - shoot.dx / n * len, ty = hy - shoot.dy / n * len;
+        const sg = ctx.createLinearGradient(tx, ty, hx, hy);
+        sg.addColorStop(0, 'rgba(255,255,255,0)');
+        sg.addColorStop(1, `rgba(255,246,225,${(.9 * Math.sin(Math.PI * k)).toFixed(3)})`);
+        ctx.strokeStyle = sg; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(hx, hy); ctx.stroke();
+      }
+    }
+
+    // sparkles in the sky
+    for (const s of sparkles) {
+      const ph = Math.sin((t + s.w) * 6.283 / s.d) * .5 + .5;
+      const sc = .45 + .55 * ph + env * .25;
+      ctx.globalAlpha = Math.min(1, .15 + .8 * ph + env * .4);
+      ctx.fillStyle = s.c;
+      const rot = ph * Math.PI / 4;
+      const base = ctx.globalAlpha;
+      ctx.globalAlpha = base * .22;                 // soft glow: a bigger, fainter copy
+      sparklePath(s.x, s.y, s.s * sc * 1.9, rot);
+      ctx.globalAlpha = base;
+      sparklePath(s.x, s.y, s.s * sc, rot);
+    }
+    ctx.globalAlpha = 1;
+
+    // the flash itself, behind the far ridge
+    if (env > .01) {
+      ctx.save();
+      ctx.fillStyle = `rgba(170,190,255,${(env * .10).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      // glow built from a few wide, faint strokes, then a thin bright core
+      for (const [w, a, c] of [[9, .05, '255,150,70'], [4.5, .12, '255,190,120'], [2, .45, '255,236,200'], [1, .95, '255,250,240']]) {
+        strokePath(flash.pts, w, (env * a).toFixed(3), c);
+        strokePath(flash.branch, w * .6, (env * a * .7).toFixed(3), c);
+      }
+      ctx.restore();
+    }
+
+    // ridges, far to near, with haze between
+    for (let i = 0; i < ridges.length; i++) {
+      const L = ridges[i];
+      const step = i === 3 ? 3 : 4;
+      ctx.beginPath();
+      ctx.moveTo(0, H);
+      for (let x = 0; x <= W + step; x += step) {
+        let y = ridgeY(L, x, t);
+        if (i === 3) {                       // jagged pines on the near line
+          const sx = x + t * L[3];
+          y -= Math.abs(Math.sin(sx * .21)) * Math.abs(Math.sin(sx * .053)) * H * .028;
+        }
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(W, H);
+      ctx.closePath();
+      ctx.fillStyle = L[4];
+      ctx.fill();
+      if (env > .01 && i === 0) {             // the far ridge catches the light
+        ctx.fillStyle = `rgba(255,200,140,${(env * .07).toFixed(3)})`;
+        ctx.fill();
+      }
+      if (i < 3) {
+        const top = H * (L[0] - .05);
+        const hz = ctx.createLinearGradient(0, top, 0, H * (L[0] + .1));
+        hz.addColorStop(0, 'rgba(40,64,130,0)');
+        hz.addColorStop(1, 'rgba(40,64,130,.16)');
+        ctx.fillStyle = hz;
+        ctx.fillRect(0, top, W, H - top);
+      }
+    }
+
+    // the moon brightens with the flash (opacity only, cheap and safe in Safari)
+    const lit = env > .01 ? env.toFixed(2) : '0';
+    if (lit !== lastLit) { moonLit.style.opacity = lit; lastLit = lit; }
+  }
+
+  let t = 0, last = null, raf = 0, visible = true;
+  function tick(now) {
+    if (last === null) last = now;
+    t += Math.min(.05, (now - last) / 1000);   // clamp so a hidden tab never jumps
+    last = now;
+    if (t >= nextFlash) { flash = makeBolt(t); nextFlash = t + 9 + Math.random() * 8; }
+    if (flash && t - flash.t0 > 1) flash = null;
+    if (t >= nextShoot) {
+      shoot = { t0: t, dur: 1.1, x: W * (.5 + Math.random() * .4), y: H * (.04 + Math.random() * .16), dx: -W * (.18 + Math.random() * .1), dy: H * (.12 + Math.random() * .06) };
+      nextShoot = t + 14 + Math.random() * 12;
+    }
+    frame(t);
+    raf = requestAnimationFrame(tick);
+  }
+  function start() {
+    cancelAnimationFrame(raf); last = null;
+    if (still.matches || !visible) { frame(t || 40); return; }
+    raf = requestAnimationFrame(tick);
+  }
+
+  resize();
+  addEventListener('resize', () => { resize(); if (still.matches || !visible) frame(t || 40); });
+  still.addEventListener('change', start);
+  document.addEventListener('visibilitychange', () => { document.hidden ? cancelAnimationFrame(raf) : start(); });
+  // stop drawing once the hero is scrolled away
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; visible ? start() : cancelAnimationFrame(raf); })
+    .observe(cv);
+  start();
+}

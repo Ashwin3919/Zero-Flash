@@ -7,173 +7,7 @@
 <meta name="description" content="flash: a small, fast coding agent written in Rust. One tool, a short prompt, 5 ms startup.">
 <link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin>
-<style>
-  /* Geist and Geist Mono (SIL Open Font License), kept next to the page */
-  @font-face { font-family: "Geist"; src: url(fonts/geist.woff2) format("woff2"); font-weight: 300 700; font-display: swap; }
-  @font-face { font-family: "Geist Mono"; src: url(fonts/geist-mono.woff2) format("woff2"); font-weight: 400 600; font-display: swap; }
-  :root {
-    --bg: #05070d;
-    --ink: #e8ecf4;
-    --mute: #828c9b;
-    --line: #1a2236;
-    --blue: #6082ff;
-    --cyan: #50dcff;
-    --warm: #ff3b1f;
-    --sun: #ff8a1f;
-    --pink: #ff2d55;
-    --gold: #ffd65a;
-    --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html { background: var(--bg); color: var(--ink); scroll-behavior: smooth; overflow-x: hidden; }
-  html, body { overflow-x: clip; }
-  body { font: 17px/1.65 var(--sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; font-feature-settings: "ss01", "cv11"; }
-  a { color: inherit; }
-  code, pre, .mono { font-family: var(--mono); }
-  code { font-size: .88em; color: var(--cyan); }
-
-  /* ---------- hero ---------- */
-  .hero { position: relative; height: 100vh; height: 100svh; min-height: 560px; overflow: hidden; }
-  .hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-  .hero nav {
-    position: absolute; top: 0; left: 0; right: 0; z-index: 2;
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 24px clamp(20px, 5vw, 64px); font: 600 16px var(--sans); letter-spacing: -.02em;
-  }
-  .hero nav a { text-decoration: none; display: inline-flex; align-items: center; gap: 8px; opacity: .85; }
-  .hero nav a:hover { opacity: 1; }
-  .bolt { width: 18px; height: 18px; }
-  .hero .copy {
-    position: absolute; z-index: 2; left: clamp(20px, 5vw, 64px); right: clamp(20px, 5vw, 64px);
-    top: 50%; transform: translateY(-58%);
-  }
-  .hero h1 {
-    font: 600 clamp(72px, 14vw, 184px)/.88 var(--sans); letter-spacing: -.06em; margin-left: -.04em;
-  }
-  .moon {
-    position: relative; display: inline-block; width: .3em; height: .3em;
-    margin-left: .1em; vertical-align: .52em;
-  }
-  .moon svg { position: relative; width: 100%; height: 100%; display: block; overflow: visible;
-    filter: drop-shadow(0 0 .07em rgba(214, 226, 255, .55));
-    animation: breathe 7s ease-in-out infinite; }
-  .moon::before {               /* soft halo */
-    content: ""; position: absolute; inset: -110%; border-radius: 50%;
-    background: radial-gradient(circle, rgba(170, 195, 255, .22), rgba(120, 150, 255, .07) 45%, transparent 70%);
-    animation: breathe 7s ease-in-out infinite;
-  }
-  .moon .lit {
-    position: absolute; inset: -160%; border-radius: 50%; opacity: 0; pointer-events: none;
-    background: radial-gradient(circle, rgba(220, 230, 255, .35), rgba(160, 185, 255, .1) 40%, transparent 68%);
-  }
-  @keyframes breathe { 0%, 100% { opacity: .85; } 50% { opacity: 1; } }
-
-  .me {
-    display: inline-flex; align-items: center; gap: 10px; padding: 4px 14px 4px 4px;
-    border: 1px solid rgba(232, 236, 244, .18); border-radius: 999px;
-    background: rgba(8, 12, 24, .7);
-    transition: border-color .25s, background .25s;
-  }
-  .hero nav a.me { opacity: 1; }
-  .me:hover { border-color: rgba(232, 236, 244, .5); background: rgba(16, 22, 42, .6); }
-  .avatar {
-    width: 30px; height: 30px; border-radius: 50%; padding: 2px; display: block;
-    background: linear-gradient(135deg, var(--cyan), #8b72ff 60%, var(--pink));
-  }
-  .avatar img { width: 100%; height: 100%; border-radius: 50%; display: block; object-fit: cover; border: 2px solid var(--bg); background: #1a2236; }
-  .ghm { width: 18px; height: 18px; display: block; }
-  .me .ghm { opacity: .9; transition: transform .25s; }
-  .me:hover .ghm { transform: rotate(-8deg) scale(1.08); }
-  .by { display: inline-flex; align-items: center; gap: 8px; }
-  .by img { width: 20px; height: 20px; border-radius: 50%; display: block; }
-  .hero .tag { margin-top: 26px; max-width: 26ch; text-wrap: balance; font: 400 clamp(18px, 2.1vw, 23px)/1.45 var(--sans); letter-spacing: -.01em; color: #c3cbdb; }
-  .cta { margin-top: 32px; display: flex; gap: 12px; flex-wrap: wrap; }
-  .btn {
-    font: 500 15px var(--sans); letter-spacing: -.005em; text-decoration: none; padding: 11px 22px;
-    border: 1px solid rgba(232, 236, 244, .28); border-radius: 999px;
-    transition: border-color .2s, background .2s;
-  }
-  .btn:hover { border-color: var(--ink); }
-  .btn.solid { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-  .btn.solid:hover { background: #fff; }
-  .scroll { position: absolute; z-index: 2; bottom: 22px; left: 50%; transform: translateX(-50%); font: 12px var(--mono); color: var(--mute); text-decoration: none; }
-
-  /* ---------- page ---------- */
-  main { max-width: 760px; margin: 0 auto; padding: 0 24px; }
-  section { position: relative; padding: 112px 0 0; }
-  h2 { font: 500 12px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--mute); margin-bottom: 28px; }
-  .lead { text-wrap: pretty; font-size: clamp(22px, 2.6vw, 28px); line-height: 1.4; letter-spacing: -.02em; color: var(--ink); max-width: 30ch; font-weight: 400; }
-  p + p { margin-top: 14px; }
-  .mute { color: var(--mute); }
-
-  .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding-top: 96px; }
-  .facts div { border-top: 1px solid var(--line); padding-top: 14px; }
-  .facts b { display: block; font: 600 30px/1.2 var(--sans); letter-spacing: -.04em; }
-  .facts span { font-size: 14px; color: var(--mute); }
-
-  .code { position: relative; margin-top: 8px; border: 1px solid var(--line); border-radius: 12px; background: #0a0e18; }
-  .code pre { padding: 22px 24px; font-size: 14.5px; line-height: 1.8; overflow-x: auto; color: #cfd6e4; }
-  .code pre i { font-style: normal; color: var(--mute); user-select: none; }
-  .copybtn {
-    position: absolute; top: 12px; right: 12px; font: 500 12px var(--mono); color: var(--mute);
-    background: none; border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; cursor: pointer;
-  }
-  .copybtn:hover { color: var(--ink); border-color: var(--mute); }
-  .note { margin-top: 16px; font-size: 15px; color: var(--mute); }
-
-  dl.list { border-top: 1px solid var(--line); }
-  dl.list div { display: grid; grid-template-columns: 210px 1fr; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--line); }
-  dl.list dt { font: 500 16px/1.6 var(--sans); letter-spacing: -.01em; }
-  dl.list dd { color: #aab3c3; font-size: 16px; }
-
-  .bars { border-top: 1px solid var(--line); }
-  .row { display: grid; grid-template-columns: 130px 1fr; gap: 20px; padding: 16px 0; border-bottom: 1px solid var(--line); align-items: center; }
-  .row > b { font: 500 15px var(--sans); letter-spacing: -.01em; }
-  .bar { display: grid; grid-template-columns: 96px 1fr 84px; gap: 12px; align-items: center; font: 12.5px var(--mono); color: var(--mute); }
-  .bar + .bar { margin-top: 6px; }
-  .bar i { display: block; height: 4px; border-radius: 2px; background: #2a3350; }
-  .bar.f i { background: linear-gradient(90deg, var(--cyan), var(--blue)); }
-  .bar.f { color: var(--ink); }
-  .bar em { font-style: normal; text-align: right; }
-  .small { margin-top: 18px; font-size: 14px; color: var(--mute); }
-
-  .cmds { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
-  .cmds h3 { font: 500 14px var(--mono); color: var(--mute); margin-bottom: 12px; }
-  .cmds table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
-  .cmds td { padding: 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-  .cmds td:first-child { font-family: var(--mono); font-size: 13.5px; white-space: nowrap; padding-right: 16px; color: var(--ink); }
-  .cmds td:last-child { color: #aab3c3; }
-
-  footer { max-width: 760px; margin: 140px auto 0; padding: 32px 24px 56px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px 28px; justify-content: space-between; font: 13px var(--mono); color: var(--mute); }
-  footer nav { display: flex; gap: 20px; flex-wrap: wrap; }
-  footer a { text-decoration: none; }
-  footer a:hover { color: var(--ink); }
-
-  /* ---------- sparkles ---------- */
-  .spark { position: absolute; width: var(--s); height: var(--s); color: var(--c); pointer-events: none;
-           animation: twinkle var(--d) ease-in-out var(--w) infinite; opacity: .2; }
-  .spark svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 0 6px var(--c)); }
-  @keyframes twinkle {
-    0%, 100% { transform: scale(.45) rotate(0deg); opacity: .15; }
-    50% { transform: scale(1) rotate(45deg); opacity: .95; }
-  }
-
-  @media (max-width: 640px) {
-    .facts { grid-template-columns: 1fr 1fr; row-gap: 28px; }
-    dl.list div { grid-template-columns: 1fr; gap: 4px; }
-    .row { grid-template-columns: 1fr; gap: 10px; }
-    .bar { grid-template-columns: 84px 1fr 88px; }
-    .code pre { padding-top: 48px; }
-    .cmds { grid-template-columns: 1fr; }
-    section { padding-top: 88px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .moon svg, .moon::before { animation: none; }
-    html { scroll-behavior: auto; }
-    .spark { animation: none; opacity: .6; transform: scale(.8); }
-  }
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 
@@ -203,6 +37,7 @@
     <p class="tag">Bash is all it needs. A small coding agent in one Rust binary.</p>
     <div class="cta">
       <a class="btn solid" href="#install">Install</a>
+      <a class="btn" href="sdk.html">SDK</a>
       <a class="btn" href="https://github.com/Ashwin3919/Zero-Flash">Source</a>
     </div>
   </div>
@@ -224,7 +59,7 @@
   <section id="install">
     <h2>Install</h2>
     <div class="code">
-      <button class="copybtn" id="copy" type="button">Copy</button>
+      <button class="copybtn" type="button">Copy</button>
 <pre id="install-code"><i>$ </i>git clone https://github.com/Ashwin3919/Zero-Flash.git
 <i>$ </i>cd Zero-Flash
 <i>$ </i>cargo install --path .
@@ -245,10 +80,34 @@
     </dl>
   </section>
 
+  <section id="models">
+    <h2>Any model</h2>
+    <dl class="list">
+      <div><dt>Your service</dt><dd>Anthropic, OpenRouter, OpenAI, Ollama, or any OpenAI-compatible endpoint. Setup takes about a minute.</dd></div>
+      <div><dt>A backup model</dt><dd>Used on its own when the main one is down or overloaded.</dd></div>
+      <div><dt>A cheap model for chores</dt><dd>Compaction, <code>/commit</code> messages and helper agents, so the main model is spent on the work.</dd></div>
+      <div><dt>MCP servers and skills</dt><dd>Set once in <code>~/.flash</code>. The model reaches them through <code>bash</code>, like everything else.</dd></div>
+    </dl>
+  </section>
+
   <section id="measured">
     <h2>Measured, not claimed</h2>
     <div class="bars" id="bars"></div>
     <p class="small">Same model, repo and task in flash and Claude Code; both got every answer and hidden test right. One run each, December 2026. Fewer is better. <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/COMPARISON.md">Full method →</a></p>
+  </section>
+
+  <section id="code">
+    <h2>Run it from code</h2>
+    <p class="lead">Scripts, CI jobs and agents in the cloud can drive flash too, from Python, Node or any language.</p>
+    <div class="code">
+      <button class="copybtn" type="button">Copy</button>
+<pre>from flash_agent_sdk import Flash, Sandbox
+
+thread = Flash().thread_start(cwd="/repo", sandbox=Sandbox.workspace_write)
+result = thread.run("fix the failing test")
+print(result.final_response, result.flash["cost_usd"])</pre>
+    </div>
+    <p class="note">The same shape as the Codex SDK, so Codex code moves over by changing the import. <a href="sdk.html">The SDK →</a></p>
   </section>
 
   <section id="commands">
@@ -263,6 +122,7 @@
 <footer>
   <span>flash 0.1.0 · MIT · by <a class="by" href="https://github.com/Ashwin3919"><img src="https://github.com/Ashwin3919.png?size=48" alt="" width="20" height="20" onerror="this.remove()">Ashwin Shirke</a></span>
   <nav>
+    <a href="sdk.html">SDK</a>
     <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/REFERENCE.md">Reference</a>
     <a href="https://github.com/Ashwin3919/Zero-Flash/blob/main/docs/ARCHITECTURE.md">Architecture</a>
     <a href="https://github.com/Ashwin3919/Zero-Flash">GitHub</a>
@@ -291,17 +151,18 @@
   const rows = l => l.map(([c, d]) => `<tr><td>${esc(c)}</td><td>${esc(d)}</td></tr>`).join('');
   document.getElementById('shell').innerHTML = rows([
     ['flash', 'chat here'], ['flash -p "…"', 'run once and exit'], ['flash -c', 'continue last session'],
-    ['flash web', 'chat in the browser'], ['flash stats', 'tokens and cost']
+    ['flash web', 'chat in the browser'], ['flash stats', 'tokens and cost'],
+    ['flash --json "…"', 'events as JSON lines']
   ]);
   document.getElementById('chat').innerHTML = rows([
     ['/plan', 'propose steps first'], ['/diff · /undo', 'see or revert changes'], ['/subtask', 'background helper'],
-    ['/model', 'switch model'], ['/permissions', 'auto, ask or yolo']
+    ['/model', 'switch model'], ['/permissions', 'auto, ask or yolo'],
+    ['/status', 'tokens and context']
   ]);
 
-  const btn = document.getElementById('copy');
-  btn.addEventListener('click', async () => {
+  for (const btn of document.querySelectorAll('.copybtn')) btn.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(document.getElementById('install-code').textContent.replace(/^\$ /gm, ''));
+      await navigator.clipboard.writeText(btn.nextElementSibling.textContent.replace(/^\$ /gm, ''));
       btn.textContent = 'Copied';
     } catch (e) { btn.textContent = 'Select and copy'; }
     setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
@@ -313,7 +174,9 @@
   const sparks = {
     '#install': [[102, 6, 22, C.sun, 3.3, .2], [96, 30, 10, C.pink, 2.7, 1.3]],
     '#features': [[-6, 14, 16, C.gold, 3.1, .8], [104, 60, 24, C.warm, 3.6, 1.6]],
+    '#models': [[103, 30, 14, C.sun, 3.2, .6]],
     '#measured': [[101, 8, 14, C.white, 2.6, .4]],
+    '#code': [[-6, 22, 16, C.gold, 3.0, 1.4]],
     '#commands': [[-5, 40, 20, C.pink, 3.4, 1.1], [103, 18, 12, C.gold, 2.8, 2]]
   };
   for (const [sel, list] of Object.entries(sparks)) {
@@ -321,306 +184,8 @@
     el.insertAdjacentHTML('afterbegin', list.map(([x, y, s, c, d, w]) =>
       `<span class="spark" style="left:${x}%;top:${y}%;--s:${s}px;--c:${c};--d:${d}s;--w:${w}s">${shape}</span>`).join(''));
   }
-
-  /* ---------- the night sky ---------- */
-  const cv = document.getElementById('sky');
-  const ctx = cv.getContext('2d');
-  const aur = document.createElement('canvas');
-  const actx = aur.getContext('2d');
-  const title = document.getElementById('title');
-  const moonEl = document.getElementById('moon');
-  const moonLit = document.getElementById('moonlit');
-  let lastLit = '0';
-  let moon = { x: 0, y: 0, r: 0 };
-  let shoot = null, nextShoot = 7;
-  const still = matchMedia('(prefers-reduced-motion: reduce)');
-  const AUR_SCALE = 5;
-
-  let W = 0, H = 0, DPR = 1;
-  let stars = [], sparkles = [];
-
-  // smooth 1-D noise, seeded, so ridges are drawn not pictured
-  const hash = (i, s) => { const x = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return x - Math.floor(x); };
-  const noise = (x, s) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return hash(i, s) * (1 - u) + hash(i + 1, s) * u; };
-  const fbm = (x, s, oct) => { let v = 0, a = .5, fr = 1, n = 0; for (let o = 0; o < oct; o++) { v += a * noise(x * fr, s + o * 17); n += a; a *= .5; fr *= 2.03; } return v / n; };
-
-  // far to near: [base y, height, horizontal scale, pan px/s, colour, octaves, seed]
-  const ridges = [
-    [.66, .30, 420, 3.2, '#16274d', 5, 1],
-    [.75, .24, 300, 7,   '#0f1c3b', 5, 2],
-    [.85, .19, 210, 13,  '#0a1329', 5, 3],
-    [.95, .10, 46,  22,  '#05090f', 3, 4]   // pine line
-  ];
-
-  function rand(seed) { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
-
-  function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
-    W = cv.clientWidth; H = cv.clientHeight;
-    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    const mr = moonEl.getBoundingClientRect(), cr = cv.getBoundingClientRect();
-    moon = { x: mr.left - cr.left + mr.width / 2, y: mr.top - cr.top + mr.height / 2, r: mr.width / 2 };
-    aur.width = Math.ceil(W / AUR_SCALE); aur.height = Math.ceil(H / AUR_SCALE);
-
-    const r = rand(7);
-    const n = Math.round(W * H / 5200);
-    stars = Array.from({ length: n }, () => ({
-      x: r() * W, y: r() * H * .72, s: r() < .9 ? .5 + r() * .8 : 1.2 + r() * .8,
-      p: r() * 6.28, f: .4 + r() * 1.4
-    }));
-    const cols = ['#ff3b1f', '#ff8a1f', '#ff2d55', '#ffd65a', '#ffffff', '#ffd65a', '#ffffff'];
-    const mobile = W < 700;
-    sparkles = [
-      [.84, .14, 26], [.72, .30, 13], [.93, .40, 17], [.62, .10, 9], [.78, .52, 10],
-      [.97, .18, 8], [.55, .22, 7], [.88, .62, 8]
-    ].slice(0, mobile ? 5 : 8).map(([x, y, s], i) => ({
-      x: x * W, y: y * H, s: s * (mobile ? .75 : 1), c: cols[i % cols.length], d: 2.6 + (i % 4) * .45, w: i * .9
-    }));
-  }
-
-  function ridgeY(L, px, t) {
-    const [base, amp, scale, speed, , oct, seed] = L;
-    const k = Math.max(.55, Math.min(1.2, W / 1400));
-    return H * base - fbm((px + t * speed) / (scale * k), seed, oct) * amp * H;
-  }
-
-  // each aurora band is a tiny pre-drawn strip (1 px wide, soft top and tail),
-  // stretched into place with drawImage, which every browser draws the same way
-  const aurSprite = c => {
-    const sp = document.createElement('canvas');
-    sp.width = 1; sp.height = 64;
-    const g2 = sp.getContext('2d');
-    const g = g2.createLinearGradient(0, 0, 0, 64);
-    g.addColorStop(0, `rgba(${c},0)`);
-    g.addColorStop(.12, `rgba(${c},.55)`);
-    g.addColorStop(.35, `rgba(${c},.35)`);
-    g.addColorStop(1, `rgba(${c},0)`);
-    g2.fillStyle = g;
-    g2.fillRect(0, 0, 1, 64);
-    return sp;
-  };
-  const aurBands = [
-    { y: .20, sp: aurSprite('80,220,255'), v: .05, ph: 0 },
-    { y: .30, sp: aurSprite('139,114,255'), v: .037, ph: 2.1 }
-  ];
-  function drawAurora(t, boost) {
-    const w = aur.width, h = aur.height;
-    actx.globalAlpha = 1;
-    actx.clearRect(0, 0, w, h);
-    for (const b of aurBands) {
-      for (let x = 0; x < w; x++) {
-        const X = x * AUR_SCALE;
-        const top = h * (b.y + .06 * Math.sin(X * .0021 + t * b.v * 2 + b.ph) + .035 * Math.sin(X * .0057 - t * b.v * 3.1));
-        const len = h * (.2 + .08 * Math.sin(X * .0033 + t * b.v * 1.7 + b.ph));
-        const a = .5 + .5 * Math.sin(X * .0042 + t * b.v * 2.6 + b.ph * 1.3);
-        actx.globalAlpha = Math.min(1, a * a * (.55 + boost * .4));
-        actx.drawImage(b.sp, 0, 0, 1, 64, x, top, 1, len);
-      }
-    }
-    actx.globalAlpha = 1;
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(aur, 0, 0, W, H);
-    ctx.restore();
-  }
-
-  function sparklePath(x, y, s, rot) {
-    ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(s / 24, s / 24); ctx.translate(-12, -12);
-    ctx.beginPath();
-    ctx.moveTo(12, 0);
-    ctx.bezierCurveTo(12.9, 7.1, 16.9, 11.1, 24, 12);
-    ctx.bezierCurveTo(16.9, 12.9, 12.9, 16.9, 12, 24);
-    ctx.bezierCurveTo(11.1, 16.9, 7.1, 12.9, 0, 12);
-    ctx.bezierCurveTo(7.1, 11.1, 11.1, 7.1, 12, 0);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  /* lightning: rare, short, soft */
-  let nextFlash = 4.5, flash = null;
-  function makeBolt(t) {
-    const r = rand(Math.floor(t * 1000) + 3);
-    // strike in the open sky on the right, never through the title or the moon
-    let x0 = W * (.64 + r() * .28);
-    if (Math.abs(x0 - moon.x) < 120) x0 = Math.min(W * .94, moon.x + 160);
-    const endY = ridgeY(ridges[0], x0, t) + 4;
-    const pts = [[x0, -10]];
-    let x = x0, y = -10;
-    const steps = 14;
-    for (let i = 1; i <= steps; i++) {
-      y = -10 + (endY + 10) * i / steps;
-      x += (r() - .5) * W * .035;
-      pts.push([x, y]);
-    }
-    const bi = 4 + Math.floor(r() * 4);
-    const branch = [pts[bi]];
-    let bx = pts[bi][0], by = pts[bi][1];
-    const dir = r() < .5 ? -1 : 1;
-    for (let i = 0; i < 5; i++) { bx += dir * (8 + r() * 18); by += 14 + r() * 16; branch.push([bx, by]); }
-    return { t0: t, pts, branch };
-  }
-  function flashEnv(dt) {
-    // two quick pulses then a soft fade, about 0.7 s in all
-    if (dt < 0 || dt > .9) return 0;
-    const p1 = Math.exp(-((dt - .04) ** 2) / .0016);
-    const p2 = .75 * Math.exp(-((dt - .2) ** 2) / .0025);
-    const tail = dt > .2 ? .35 * Math.exp(-(dt - .2) * 6) : 0;
-    return Math.min(1, p1 + p2 + tail);
-  }
-  function strokePath(pts, width, alpha, rgb) {
-    ctx.beginPath();
-    pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-    ctx.lineWidth = width;
-    ctx.strokeStyle = `rgba(${rgb},${alpha})`;
-    ctx.stroke();
-  }
-
-  function frame(t) {
-    const env = flash ? flashEnv(t - flash.t0) : 0;
-
-    // sky
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#03050b');
-    g.addColorStop(.55, '#08112a');
-    g.addColorStop(.8, '#13234a');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
-
-    // stars drift very slowly and twinkle
-    for (const s of stars) {
-      const x = ((s.x - t * 1.1) % W + W) % W;
-      const a = .35 + .4 * Math.sin(t * s.f + s.p) + env * .3;
-      ctx.fillStyle = `rgba(220,230,255,${Math.max(.05, Math.min(1, a)).toFixed(3)})`;
-      ctx.fillRect(x, s.y, s.s, s.s);
-    }
-
-    drawAurora(t, env);
-
-    // moonlight washing the sky around the moon
-    if (moon.r) {
-      const mg = ctx.createRadialGradient(moon.x, moon.y, moon.r, moon.x, moon.y, moon.r * 14);
-      mg.addColorStop(0, `rgba(150,175,255,${(.16 + env * .1).toFixed(3)})`);
-      mg.addColorStop(.35, 'rgba(110,140,240,.05)');
-      mg.addColorStop(1, 'rgba(110,140,240,0)');
-      ctx.fillStyle = mg;
-      ctx.fillRect(0, 0, W, H);
-    }
-
-    // a shooting star now and then
-    if (shoot) {
-      const k = (t - shoot.t0) / shoot.dur;
-      if (k >= 1) shoot = null;
-      else {
-        const e = k * k * (3 - 2 * k);
-        const hx = shoot.x + shoot.dx * e, hy = shoot.y + shoot.dy * e;
-        const len = 120 * Math.sin(Math.PI * k);
-        const n = Math.hypot(shoot.dx, shoot.dy);
-        const tx = hx - shoot.dx / n * len, ty = hy - shoot.dy / n * len;
-        const sg = ctx.createLinearGradient(tx, ty, hx, hy);
-        sg.addColorStop(0, 'rgba(255,255,255,0)');
-        sg.addColorStop(1, `rgba(255,246,225,${(.9 * Math.sin(Math.PI * k)).toFixed(3)})`);
-        ctx.strokeStyle = sg; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
-        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(hx, hy); ctx.stroke();
-      }
-    }
-
-    // sparkles in the sky
-    for (const s of sparkles) {
-      const ph = Math.sin((t + s.w) * 6.283 / s.d) * .5 + .5;
-      const sc = .45 + .55 * ph + env * .25;
-      ctx.globalAlpha = Math.min(1, .15 + .8 * ph + env * .4);
-      ctx.fillStyle = s.c;
-      const rot = ph * Math.PI / 4;
-      const base = ctx.globalAlpha;
-      ctx.globalAlpha = base * .22;                 // soft glow: a bigger, fainter copy
-      sparklePath(s.x, s.y, s.s * sc * 1.9, rot);
-      ctx.globalAlpha = base;
-      sparklePath(s.x, s.y, s.s * sc, rot);
-    }
-    ctx.globalAlpha = 1;
-
-    // the flash itself, behind the far ridge
-    if (env > .01) {
-      ctx.save();
-      ctx.fillStyle = `rgba(170,190,255,${(env * .10).toFixed(3)})`;
-      ctx.fillRect(0, 0, W, H);
-      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-      // glow built from a few wide, faint strokes, then a thin bright core
-      for (const [w, a, c] of [[9, .05, '255,150,70'], [4.5, .12, '255,190,120'], [2, .45, '255,236,200'], [1, .95, '255,250,240']]) {
-        strokePath(flash.pts, w, (env * a).toFixed(3), c);
-        strokePath(flash.branch, w * .6, (env * a * .7).toFixed(3), c);
-      }
-      ctx.restore();
-    }
-
-    // ridges, far to near, with haze between
-    for (let i = 0; i < ridges.length; i++) {
-      const L = ridges[i];
-      const step = i === 3 ? 3 : 4;
-      ctx.beginPath();
-      ctx.moveTo(0, H);
-      for (let x = 0; x <= W + step; x += step) {
-        let y = ridgeY(L, x, t);
-        if (i === 3) {                       // jagged pines on the near line
-          const sx = x + t * L[3];
-          y -= Math.abs(Math.sin(sx * .21)) * Math.abs(Math.sin(sx * .053)) * H * .028;
-        }
-        ctx.lineTo(x, y);
-      }
-      ctx.lineTo(W, H);
-      ctx.closePath();
-      ctx.fillStyle = L[4];
-      ctx.fill();
-      if (env > .01 && i === 0) {             // the far ridge catches the light
-        ctx.fillStyle = `rgba(255,200,140,${(env * .07).toFixed(3)})`;
-        ctx.fill();
-      }
-      if (i < 3) {
-        const top = H * (L[0] - .05);
-        const hz = ctx.createLinearGradient(0, top, 0, H * (L[0] + .1));
-        hz.addColorStop(0, 'rgba(40,64,130,0)');
-        hz.addColorStop(1, 'rgba(40,64,130,.16)');
-        ctx.fillStyle = hz;
-        ctx.fillRect(0, top, W, H - top);
-      }
-    }
-
-    // the moon brightens with the flash (opacity only, cheap and safe in Safari)
-    const lit = env > .01 ? env.toFixed(2) : '0';
-    if (lit !== lastLit) { moonLit.style.opacity = lit; lastLit = lit; }
-  }
-
-  let t = 0, last = null, raf = 0, visible = true;
-  function tick(now) {
-    if (last === null) last = now;
-    t += Math.min(.05, (now - last) / 1000);   // clamp so a hidden tab never jumps
-    last = now;
-    if (t >= nextFlash) { flash = makeBolt(t); nextFlash = t + 9 + Math.random() * 8; }
-    if (flash && t - flash.t0 > 1) flash = null;
-    if (t >= nextShoot) {
-      shoot = { t0: t, dur: 1.1, x: W * (.5 + Math.random() * .4), y: H * (.04 + Math.random() * .16), dx: -W * (.18 + Math.random() * .1), dy: H * (.12 + Math.random() * .06) };
-      nextShoot = t + 14 + Math.random() * 12;
-    }
-    frame(t);
-    raf = requestAnimationFrame(tick);
-  }
-  function start() {
-    cancelAnimationFrame(raf); last = null;
-    if (still.matches || !visible) { frame(t || 40); return; }
-    raf = requestAnimationFrame(tick);
-  }
-
-  resize();
-  addEventListener('resize', () => { resize(); if (still.matches || !visible) frame(t || 40); });
-  still.addEventListener('change', start);
-  document.addEventListener('visibilitychange', () => { document.hidden ? cancelAnimationFrame(raf) : start(); });
-  // stop drawing once the hero is scrolled away
-  new IntersectionObserver(([e]) => { visible = e.isIntersecting; visible ? start() : cancelAnimationFrame(raf); })
-    .observe(cv);
-  start();
 }
 </script>
+<script src="sky.js"></script>
 </body>
 </html>
