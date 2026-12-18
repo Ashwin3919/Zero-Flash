@@ -27,9 +27,9 @@
 
   // far to near: [base y, height, horizontal scale, pan px/s, colour, octaves, seed]
   const ridges = [
-    [.035, .105, 240, 5,  '#8871a4', 7, 1],
-    [.055, .105, 200, 11, '#525594', 7, 2],
-    [.07, .095, 140, 20,  '#303e77', 5, 3]
+    [.04, .12, 240, 5,  '#9c79a5', 7, 1],
+    [.07, .11, 200, 11, '#6966aa', 7, 2],
+    [.10, .10, 140, 20, '#414e91', 5, 3]
   ];
 
   function rand(seed) { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
@@ -37,7 +37,8 @@
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
     W = cv.clientWidth; H = cv.clientHeight;
-    horizon = H - landscape.clientHeight * .35;
+    // Lift the moving ridges out of the valley, leaving room below the buttons.
+    horizon = Math.max(H * .73, H * .92 - landscape.clientHeight * .35);
     cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     const mr = moonEl.getBoundingClientRect(), cr = cv.getBoundingClientRect();
@@ -85,8 +86,8 @@
     return sp;
   };
   const aurBands = [
-    { y: .24, sp: aurSprite('65,201,255'), v: .085, ph: 0 },
-    { y: .35, sp: aurSprite('139,114,255'), v: .063, ph: 2.1 }
+    { y: .16, sp: aurSprite('65,201,255'), v: .085, ph: 0 },
+    { y: .25, sp: aurSprite('139,114,255'), v: .063, ph: 2.1 }
   ];
   function drawAurora(t, boost) {
     const w = aur.width, h = aur.height;
@@ -98,7 +99,7 @@
         const top = h * (b.y + .06 * Math.sin(X * .0021 + t * b.v * 2 + b.ph) + .035 * Math.sin(X * .0057 - t * b.v * 3.1));
         const len = h * (.2 + .08 * Math.sin(X * .0033 + t * b.v * 1.7 + b.ph));
         const a = .5 + .5 * Math.sin(X * .0042 + t * b.v * 2.6 + b.ph * 1.3);
-        actx.globalAlpha = Math.min(1, a * a * (.55 + boost * .4));
+        actx.globalAlpha = Math.min(1, a * a * (.72 + boost * .28));
         actx.drawImage(b.sp, 0, 0, 1, 64, x, top, 1, len);
       }
     }
@@ -256,7 +257,11 @@
       }
       ctx.lineTo(W, H);
       ctx.closePath();
-      ctx.fillStyle = L[4];
+      // Fade each ridge into the mist in the valley below it.
+      const mist = ctx.createLinearGradient(0, horizon + (L[0] - .07) * H, 0, horizon + L[0] * H);
+      mist.addColorStop(0, L[4]);
+      mist.addColorStop(1, i === 0 ? '#dda0b6' : '#8596db');
+      ctx.fillStyle = mist;
       ctx.fill();
       if (env > .01 && i === 0) {             // the far ridge catches the light
         ctx.fillStyle = `rgba(255,200,140,${(env * .07).toFixed(3)})`;
