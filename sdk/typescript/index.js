@@ -4,32 +4,19 @@
 // bash tool, permissions, the sandbox, MCP servers and helpers (the model reaches the last two by running the binary
 // again), so a run here is exactly a `flash -p` run.
 //
-//   import { run, stream } from "flash-sdk";
+// Two ways in: `run`/`stream` below (flash's own events and result), or the `Flash` class (flash.js), which has
+// the same shape as the Codex SDK so code written for Codex moves over by changing the import.
+//
+//   import { run, stream } from "flash-agent-sdk";
 //   const result = await run("fix the failing test", { workdir: "/repo", permissions: "yolo" });
 //   for await (const event of stream("explain main.rs", { workdir: "/repo" })) { ... }
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { FlashError, findBinary } from "./common.js";
 
-/** flash stopped without a result: a bad option, a missing binary, a session that cannot be opened. */
-export class FlashError extends Error {
-  constructor(message, exitCode = null, stderr = "") {
-    super(message);
-    this.name = "FlashError";
-    this.exitCode = exitCode;
-    this.stderr = stderr;
-  }
-}
-
-function binary(options) {
-  if (options.binary) return options.binary;
-  if (process.env.FLASH_BIN) return process.env.FLASH_BIN;
-  try {
-    return execFileSync("sh", ["-c", "command -v flash"], { encoding: "utf8" }).trim() || "flash";
-  } catch {
-    throw new FlashError("flash is not installed: put it on PATH, set FLASH_BIN, or pass { binary }");
-  }
-}
+export { FlashError };
+export { Flash, Thread } from "./flash.js";
 
 function argv(task, o) {
   const args = ["--json"];
@@ -49,7 +36,7 @@ function argv(task, o) {
  * saved and can be continued with `resume`.
  */
 export async function* stream(task, options = {}) {
-  const bin = binary(options);
+  const bin = findBinary(options.binary);
   const env = { ...process.env, ...(options.env || {}) };
   if (options.flashHome !== undefined) env.FLASH_HOME = String(options.flashHome);
   const child = spawn(bin, argv(task, options), { env, stdio: ["pipe", "pipe", "pipe"] });
