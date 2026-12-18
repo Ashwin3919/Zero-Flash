@@ -15,11 +15,13 @@ export const status = (code, body) => ({ code, body });
 
 export async function startMock(replies) {
   const requests = [];
+  const headers = [];
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (d) => { body += d; });
     req.on("end", () => {
       requests.push(JSON.parse(body || "null"));
+      headers.push(req.headers);
       const reply = replies.shift() ?? status(500, '{"error": "no more replies"}');
       if (!Array.isArray(reply)) {
         res.writeHead(reply.code, { "Content-Type": "application/json" });
@@ -31,5 +33,5 @@ export async function startMock(replies) {
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { base: `http://127.0.0.1:${server.address().port}/v1`, requests, close: () => server.close() };
+  return { base: `http://127.0.0.1:${server.address().port}/v1`, requests, headers, close: () => server.close() };
 }

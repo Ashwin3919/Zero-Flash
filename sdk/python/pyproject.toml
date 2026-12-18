@@ -3,13 +3,13 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "flash-sdk"
+name = "flash-agent-sdk"
 version = "0.1.0"
-description = "Run flash, the coding agent, from Python: a task in, events and a result out."
+description = "Run flash, the coding agent, from Python: a task in, events and a result out. Same shape as the Codex SDK."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.8"
 dependencies = []
 
 [tool.setuptools]
-packages = ["flash_sdk"]
+packages = ["flash_agent_sdk"]

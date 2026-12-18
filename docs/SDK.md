@@ -6,8 +6,12 @@ back what happened. There are three ways in, all the same run underneath:
 | | |
 |---|---|
 | `flash --json "TASK"` | any language: read JSON lines from stdout |
-| [Python SDK](../sdk/python) | `from flash_sdk import run, stream` |
-| [Node SDK](../sdk/typescript) | `import { run, stream } from "flash-sdk"` |
+| [Python SDK](../sdk/python) | `from flash_agent_sdk import run, stream`, or `Flash` (the Codex SDK's shape) |
+| [Node SDK](../sdk/typescript) | `import { run, stream } from "flash-agent-sdk"`, or `Flash` (the Codex SDK's shape) |
+
+Each SDK has two ways in. `run` and `stream` (below) give flash's own events and result. The `Flash` class has the
+same classes, options, events and results as the Codex SDK, so code written for Codex moves over by changing the
+import: see [Moving from the Codex SDK](FROM-CODEX.md).
 
 The SDKs start the `flash` binary and read its `--json` output. They do not replace it: the model reaches MCP
 servers and helper agents by running the binary again (`flash mcp call …`, `flash sub …`), so it has to be installed
@@ -16,7 +20,7 @@ where the agent runs. One binary, about 10 MB of memory per run, so many runs fi
 ## Python
 
 ```python
-from flash_sdk import run, stream, FlashError
+from flash_agent_sdk import run, stream, FlashError
 
 result = run(
     "fix the failing test",
@@ -47,7 +51,7 @@ Python 3.8 or newer, no dependencies. Install from this repository: `pip install
 ## Node
 
 ```js
-import { run, stream } from "flash-sdk";
+import { run, stream } from "flash-agent-sdk";
 
 const result = await run("fix the failing test", { workdir: "/repo", permissions: "yolo", maxTurns: 40 });
 console.log(result.status, result.summary, result.files_changed);

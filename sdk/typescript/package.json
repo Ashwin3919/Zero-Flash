@@ -1,7 +1,7 @@
 {
-  "name": "flash-sdk",
+  "name": "flash-agent-sdk",
   "version": "0.1.0",
-  "description": "Run flash, the coding agent, from Node: a task in, events and a result out.",
+  "description": "Run flash, the coding agent, from Node: a task in, events and a result out. Same shape as the Codex SDK.",
   "license": "MIT",
   "type": "module",
   "main": "./index.js",
@@ -12,11 +12,11 @@
       "default": "./index.js"
     }
   },
-  "files": ["index.js", "index.d.ts", "README.md"],
+  "files": ["index.js", "flash.js", "common.js", "index.d.ts", "README.md"],
   "engines": {
     "node": ">=18"
   },
   "scripts": {
-    "test": "node --test test/sdk.test.js"
+    "test": "node --test test/sdk.test.js test/flash.test.js"
   }
 }

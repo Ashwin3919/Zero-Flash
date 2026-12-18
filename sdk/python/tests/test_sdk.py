@@ -11,7 +11,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
-from flash_sdk import FlashError, Result, run, stream  # noqa: E402
+from flash_agent_sdk import FlashError, Result, run, stream  # noqa: E402
 from mock_model import Mock, answer, status, tool_call  # noqa: E402
 
 BIN = os.environ.get("FLASH_BIN") or str(HERE.parents[2] / "target" / "debug" / "flash")
