@@ -11,7 +11,7 @@
   const moonLit = document.getElementById('moonlit');
   let lastLit = '0';
   let moon = { x: 0, y: 0, r: 0 };
-  let shoot = null, nextShoot = 7;
+  let shoot = null, nextShoot = 2.5;
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   let paused = still.matches;
   let horizon;
@@ -27,9 +27,9 @@
 
   // far to near: [base y, height, horizontal scale, pan px/s, colour, octaves, seed]
   const ridges = [
-    [.035, .105, 240, 3.2, '#8871a4', 7, 1],
-    [.055, .105, 200, 7,   '#525594', 7, 2],
-    [.07, .095, 140, 13,  '#303e77', 5, 3]
+    [.035, .105, 240, 5,  '#8871a4', 7, 1],
+    [.055, .105, 200, 11, '#525594', 7, 2],
+    [.07, .095, 140, 20,  '#303e77', 5, 3]
   ];
 
   function rand(seed) { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
@@ -85,8 +85,8 @@
     return sp;
   };
   const aurBands = [
-    { y: .24, sp: aurSprite('65,201,255'), v: .05, ph: 0 },
-    { y: .35, sp: aurSprite('139,114,255'), v: .037, ph: 2.1 }
+    { y: .24, sp: aurSprite('65,201,255'), v: .085, ph: 0 },
+    { y: .35, sp: aurSprite('139,114,255'), v: .063, ph: 2.1 }
   ];
   function drawAurora(t, boost) {
     const w = aur.width, h = aur.height;
@@ -174,9 +174,13 @@
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
 
-    // stars drift very slowly and twinkle
+    // Pan within the extra width of the foreground, keeping both edges covered.
+    const pan = W * .012 * (1 - Math.sin(t * .32));
+    landscape.style.transform = `translate3d(${pan}px, 0, 0)`;
+
+    // stars drift and twinkle
     for (const s of stars) {
-      const x = ((s.x - t * 1.1) % W + W) % W;
+      const x = ((s.x - t * 2.5) % W + W) % W;
       const a = .52 + .42 * Math.sin(t * s.f + s.p) + env * .3;
       ctx.fillStyle = `rgba(220,230,255,${Math.max(.05, Math.min(1, a)).toFixed(3)})`;
       ctx.fillRect(x, s.y, s.s, s.s);
@@ -241,7 +245,7 @@
       ctx.restore();
     }
 
-    // ridges, far to near, with haze between
+    // ridges, far to near
     for (let i = 0; i < ridges.length; i++) {
       const L = ridges[i];
       const step = 2;
@@ -274,7 +278,7 @@
     if (flash && t - flash.t0 > 1) flash = null;
     if (t >= nextShoot) {
       shoot = { t0: t, dur: 1.1, x: W * (.5 + Math.random() * .4), y: H * (.04 + Math.random() * .16), dx: -W * (.18 + Math.random() * .1), dy: H * (.12 + Math.random() * .06) };
-      nextShoot = t + 14 + Math.random() * 12;
+      nextShoot = t + 10 + Math.random() * 8;
     }
     frame(t);
     raf = requestAnimationFrame(tick);
