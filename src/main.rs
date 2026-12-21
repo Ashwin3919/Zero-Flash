@@ -408,6 +408,7 @@ fn run() -> Result<i32> {
 fn main() {
     // `flash sessions | head`: a closed pipe ends the program quietly instead of a panic
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    flash::lean_allocator();
     match run() {
         Ok(code) => std::process::exit(code),
         Err(e) => {
