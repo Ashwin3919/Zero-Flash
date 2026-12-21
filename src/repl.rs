@@ -3,6 +3,7 @@
 //! Freehand's slash commands.
 
 mod complete;
+mod goal;
 mod mentions;
 mod settings;
 mod slash;
@@ -19,6 +20,7 @@ use crate::ui::Theme;
 use crate::app::{self, add_context, cost_text, Launch};
 use anyhow::Result;
 use complete::{popup_for, Complete};
+use goal::{goal_verdict, GoalVerdict};
 use mentions::{expand_mentions, short_line};
 use rustyline::completion::FilenameCompleter;
 use rustyline::error::ReadlineError;
@@ -389,19 +391,30 @@ impl Repl {
         Ok(())
     }
 
-    /// /goal: turns until the reply says the goal is met (at most 6 more), or the person stops it.
+    /// /goal: turns until the last line of a reply says GOAL MET or GOAL BLOCKED (at most 7), a turn ends any other
+    /// way than done (an error or a limit is not retried), or the person stops it.
     fn goal_turns(&mut self, goal: &str) -> Result<()> {
         let mut msg = format!("Standing goal: {goal}\n\nWork toward it until it is met, and verify it. When it is met and verified, \
 end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKED and why.");
         for _ in 0..7 {
-            let reply = self.turn(&msg)?;
-            if reply.contains("GOAL MET") || reply.contains("GOAL BLOCKED") || self.cancel.load(Ordering::SeqCst) || reply.is_empty() {
-                if reply.contains("GOAL MET") {
+            let out = self.turn(&msg)?;
+            if out.status != crate::agent::Status::Done {
+                self.say(&format!("goal: stopped, the turn ended ({}); /goal again to continue", out.status));
+                return Ok(());
+            }
+            match goal_verdict(&out.summary) {
+                GoalVerdict::Met => {
                     self.agent.session.remove(Meta::Goal);
                     let _ = self.agent.session.save_meta();
                     self.say("goal met ✓");
+                    return Ok(());
                 }
-                return Ok(());
+                GoalVerdict::Blocked(why) => {
+                    self.say(&format!("goal blocked: {why}"));
+                    return Ok(());
+                }
+                GoalVerdict::Continue if out.summary.trim().is_empty() => return Ok(()),
+                GoalVerdict::Continue => {}
             }
             msg = format!("[harness] The standing goal is not met yet: {goal}. Continue; end with GOAL MET once it is met and verified.");
         }

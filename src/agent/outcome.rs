@@ -67,7 +67,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    pub(super) fn new(status: Status, summary: impl Into<String>) -> Outcome {
+    pub fn new(status: Status, summary: impl Into<String>) -> Outcome {
         Outcome { status, summary: summary.into() }
     }
 }

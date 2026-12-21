@@ -259,7 +259,7 @@ impl Repl {
     }
 
     /// Run a turn with commands confined to a read-only sandbox.
-    fn read_only_turn(&mut self, text: &str) -> Result<String> {
+    fn read_only_turn(&mut self, text: &str) -> Result<crate::agent::Outcome> {
         self.agent.set_plan_mode(true);
         let r = self.turn(text);
         self.agent.set_plan_mode(false);
@@ -598,11 +598,15 @@ fn plan(r: &mut Repl, arg: &str) -> Result<Flow> {
     if arg.is_empty() {
         bail!("usage: /plan TASK — the model investigates read-only and proposes a plan before acting");
     }
-    r.read_only_turn(&format!(
+    let out = r.read_only_turn(&format!(
         "[plan mode] Plan this task before doing it: {arg}\n\nInvestigate as much as you need, \
 but do not change anything: your commands run in a read-only sandbox this turn. Reply with a short numbered plan (the files \
 to change and how to verify), and any question you need answered first."
     ))?;
+    if out.status != crate::agent::Status::Done || out.summary.trim().is_empty() {
+        r.say(&format!("no plan to carry out (the turn ended: {}); /plan again when it can run", out.status));
+        return Ok(Continue);
+    }
     if r.confirm("Carry out this plan?") {
         r.turn("Go ahead and carry out the plan above, then verify it as planned.")?;
     } else {
@@ -837,7 +841,12 @@ message and commits. End your reply with the message alone inside one fenced blo
         guidance(arg)
     ));
     r.agent.cfg.set("model", json!(main));
-    let reply = result?;
+    let out = result?;
+    if out.status != crate::agent::Status::Done {
+        r.say(&format!("nothing committed: the turn ended ({}); the changes stay as the model left them", out.status));
+        return Ok(Continue);
+    }
+    let reply = out.summary;
     let Some(mut msg) = code_blocks(&reply).pop().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) else {
         r.say("no commit message in the reply; nothing committed (the changes stay as the model left them)");
         return Ok(Continue);

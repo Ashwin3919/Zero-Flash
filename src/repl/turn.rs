@@ -4,7 +4,7 @@
 //! and ask; that part is a `TurnView`.
 
 use super::{idle, short_line, view_session, Ask, Repl};
-use crate::agent::{Aside, AsideAnswer, Interrupted, Status};
+use crate::agent::{Aside, AsideAnswer, Interrupted, Outcome, Status};
 use crate::session::Meta;
 use crate::app::submit;
 use crate::keys::Key;
@@ -99,8 +99,9 @@ pub(super) trait TurnView {
 }
 
 impl Repl {
-    /// One message to the model, in whichever interface is showing.
-    pub(super) fn turn(&mut self, text: &str) -> Result<String> {
+    /// One message to the model, in whichever interface is showing. How it ended (status and last reply): a
+    /// workflow (/plan, /goal, /commit) acts on the status, never on the reply's words alone.
+    pub(super) fn turn(&mut self, text: &str) -> Result<Outcome> {
         if crate::tui::active() {
             let mut ed = Editor::new(vec![], Box::new(|_| vec![]));
             self.turn_tui(&mut ed, text)
@@ -112,13 +113,13 @@ impl Repl {
     }
 
     /// One message from the interface's own input box (its history and menus stay live during the turn).
-    pub(super) fn turn_tui(&mut self, ed: &mut Editor, text: &str) -> Result<String> {
+    pub(super) fn turn_tui(&mut self, ed: &mut Editor, text: &str) -> Result<Outcome> {
         self.drive(text, &mut Tui { ed })
     }
 
     /// Submit the message (with @mentions and images), run turns until no queued message is left, then show what
-    /// changed. Returns the last reply.
-    fn drive(&mut self, text: &str, view: &mut dyn TurnView) -> Result<String> {
+    /// changed. Returns how the last turn ended; Interrupted when the person stopped any of them.
+    fn drive(&mut self, text: &str, view: &mut dyn TurnView) -> Result<Outcome> {
         crate::tui::clear_finished(&self.agent.session.state_dir.join("running"));
         let started = std::time::Instant::now();
         let m = &self.agent.session;
@@ -126,7 +127,7 @@ impl Repl {
         let mut stopped = false;
         let (full, images) = self.prepare_message(text);
         submit(&mut self.agent, &full, &images)?;
-        let mut reply = String::new();
+        let mut last;
         loop {
             match self.watch_one(view) {
                 Ok(out) => {
@@ -136,12 +137,13 @@ impl Repl {
                     if out.status == Status::Error {
                         self.last_error = Some(out.summary.clone());
                     }
-                    reply = out.summary;
+                    last = out;
                 }
                 Err(Interrupted) => {
                     self.agent.interrupted()?;
                     self.say("turn stopped");
                     stopped = true;
+                    last = Outcome::new(Status::Interrupted, "");
                 }
             }
             // messages queued after the model's last step start the next turn; a stopped turn keeps them queued
@@ -170,7 +172,10 @@ impl Repl {
         // with colours off (or the mono theme) dim() leaves the text as is: drop the hint's colour too
         let painted = self.agent.ui.dim(&line);
         crate::out!("\n{}", if painted == line { crate::tui::strip_ansi(&line) } else { painted });
-        Ok(reply)
+        if stopped {
+            last.status = Status::Interrupted;
+        }
+        Ok(last)
     }
 
     /// The message with @mentions expanded, and the images it names loaded.
