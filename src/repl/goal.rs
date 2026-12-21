@@ -119,6 +119,15 @@ fn store(r: &mut Repl, g: &Goal) -> Result<()> {
 
 /// `OBJECTIVE [--verify COMMAND] [--budget TOKENS]` (in either order, at the end); TOKENS may end in k or m.
 pub(super) fn parse_args(arg: &str) -> Result<(String, Option<String>, Option<u64>)> {
+    let (objective, verify, budget) = parse_flags(arg)?;
+    if objective.is_empty() {
+        bail!("usage: /goal OBJECTIVE [--verify COMMAND] [--budget TOKENS]");
+    }
+    Ok((objective, verify, budget))
+}
+
+/// The same, the objective possibly empty (/goal edit --budget 20k changes only the budget).
+fn parse_flags(arg: &str) -> Result<(String, Option<String>, Option<u64>)> {
     let mut rest = arg.trim().to_string();
     let (mut verify, mut budget) = (None, None);
     loop {
@@ -144,11 +153,7 @@ pub(super) fn parse_args(arg: &str) -> Result<(String, Option<String>, Option<u6
             break;
         }
     }
-    let objective = rest.trim().to_string();
-    if objective.is_empty() {
-        bail!("usage: /goal OBJECTIVE [--verify COMMAND] [--budget TOKENS]");
-    }
-    Ok((objective, verify, budget))
+    Ok((rest.trim().to_string(), verify, budget))
 }
 
 /// /goal OBJECTIVE [--verify CMD] [--budget N] · /goal (status) · status · pause · resume · edit [TEXT] · clear
@@ -185,8 +190,10 @@ pub(super) fn goal(r: &mut Repl, arg: &str) -> Result<Flow> {
             let Some(mut g) = load(r) else { bail!("no goal to edit; /goal OBJECTIVE sets one") };
             let text = if text.is_empty() { r.ask_line("change the goal", &format!("now: {}", g.objective)) } else { Some(text.to_string()) };
             let Some(text) = text else { return Ok(Flow::Continue) };
-            let (objective, verify, budget) = parse_args(&text)?;
-            g.objective = objective;
+            let (objective, verify, budget) = parse_flags(&text)?;
+            if !objective.is_empty() {
+                g.objective = objective;
+            }
             g.verify = verify.or(g.verify);
             g.budget = budget.or(g.budget);
             if g.status == "met" || g.status == "blocked" {
@@ -242,10 +249,17 @@ fn run(r: &mut Repl, mut g: Goal, resuming: bool) -> Result<()> {
         }
         let m = &r.agent.session;
         let before = m.n(Meta::InputTokens) + m.n(Meta::OutputTokens);
-        let out = r.turn(&msg)?;
+        // the budget holds inside a turn too: the engine stops before a model call once it is used up
+        r.agent.set_token_limit(g.budget.map(|b| before + b.saturating_sub(g.tokens_used)));
+        let out = r.turn(&msg);
+        r.agent.set_token_limit(None);
+        let out = out?;
         let m = &r.agent.session;
         g.turns += 1;
         g.tokens_used += (m.n(Meta::InputTokens) + m.n(Meta::OutputTokens)).saturating_sub(before);
+        if let Some(b) = g.budget.filter(|b| g.tokens_used >= *b && out.status != Status::Done) {
+            return pause(r, g, &format!("the token budget ({}) is used up; /goal edit --budget N raises it", crate::meter::commas(b)));
+        }
         match out.status {
             Status::Done => {}
             Status::Interrupted => return pause(r, g, "you stopped the turn"),
@@ -383,6 +397,7 @@ mod tests {
                    ("fix it".into(), Some("make check".into()), Some(1_500_000)));
         assert!(parse_args("--verify true").is_err(), "an objective is needed");
         assert!(parse_args("x --budget lots").is_err());
+        assert_eq!(parse_flags("--budget 20k").unwrap(), (String::new(), None, Some(20_000)), "/goal edit --budget 20k");
         // an older session kept the objective as text
         assert_eq!(Goal::from_value(&json!("ship it")).unwrap(), Goal::new("ship it", None, None));
         let g = Goal { turns: 3, tokens_used: 24000, last: "12 of 15 pass".into(), why: "an error".into(), ..Goal::new("x", Some("make".into()), Some(9)) };

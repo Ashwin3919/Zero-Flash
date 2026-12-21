@@ -53,6 +53,8 @@ pub struct Agent {
     inbox: Arc<std::sync::Mutex<Vec<String>>>,
     /// Plan mode: commands run in a read-only sandbox.
     plan_mode: bool,
+    /// Stop the run before a model call once the session's tokens (in + out) reach this (a front end's budget).
+    token_limit: Option<u64>,
     /// The main model failed during this message: calls go to `backup_model` until the next one.
     on_backup: bool,
     /// The judge's verdicts in this session, by exact command: (allowed, reason).
@@ -71,7 +73,7 @@ impl Agent {
         let user = std::env::var("USER").unwrap_or_else(|_| "the current user".into());
         let trace = Trace::new(&s.dir);
         Ok(Agent { session: s, cfg, items: vec![], provider, prompt, notes: vec![], user, cancel, ui, trace, approver: None,
-                   session_allow: vec![], inbox: Arc::new(std::sync::Mutex::new(vec![])), plan_mode: false, on_backup: false,
+                   session_allow: vec![], inbox: Arc::new(std::sync::Mutex::new(vec![])), plan_mode: false, token_limit: None, on_backup: false,
                    judged: Default::default() })
     }
 
@@ -98,6 +100,11 @@ impl Agent {
     /// Plan mode: commands run in a read-only sandbox.
     pub fn set_plan_mode(&mut self, on: bool) {
         self.plan_mode = on;
+    }
+    /// Stop runs before a model call once the session's input + output tokens reach `limit` (None: no limit). The
+    /// run ends as stopped_max_cost, its summary naming the token budget.
+    pub fn set_token_limit(&mut self, limit: Option<u64>) {
+        self.token_limit = limit;
     }
     /// The queue of messages typed while a turn runs (shared with the thread that reads the keyboard).
     pub fn inbox(&self) -> Arc<std::sync::Mutex<Vec<String>>> {
