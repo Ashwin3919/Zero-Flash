@@ -357,6 +357,12 @@ impl Snapshots {
 
     /// Commit the files as they are, before a message `label` is worked on.
     pub fn checkpoint(&self, label: &str) -> Result<String> {
+        self.checkpoint_for(label, "")
+    }
+
+    /// A checkpoint that also records `before`, a fingerprint of the conversation just before the message, so
+    /// /rewind finds it even when the same words were sent twice (see `find_for`).
+    pub fn checkpoint_for(&self, label: &str, before: &str) -> Result<String> {
         let seeded = self.git_dir.join(SEEDED);
         let tree = match self.tree_now() {
             // A seeded index the checks let through but git cannot use: drop it and read every file instead.
@@ -371,7 +377,11 @@ impl Snapshots {
         let commit = self.git(&["commit-tree", &tree, "-m", label])?.trim().to_string();
         self.git(&["update-ref", &format!("refs/flash/{}", &commit[..12]), &commit])?; // keep it from gc
         let mut e = self.entries();
-        e.push(json!({"commit": commit, "label": label.chars().take(80).collect::<String>(), "ts": crate::session::now()}));
+        let mut entry = json!({"commit": commit, "label": label.chars().take(80).collect::<String>(), "ts": crate::session::now()});
+        if !before.is_empty() {
+            entry["before"] = json!(before);
+        }
+        e.push(entry);
         self.save(&e)?;
         Ok(commit)
     }
@@ -413,6 +423,48 @@ impl Snapshots {
         let mut e = self.entries();
         e.pop();
         self.save(&e)
+    }
+}
+
+/// The snapshot taken before a message: the one whose `before` fingerprint is the conversation up to that message.
+/// When none has it (an older session, or the conversation was compacted or edited since), a snapshot whose label
+/// is the message's start, only if exactly one has it: the same words sent twice give no answer rather than the
+/// wrong files. The error says why nothing was found.
+pub fn find_for(entries: &[Value], before: &str, message: &str) -> std::result::Result<usize, &'static str> {
+    if let Some(i) = entries.iter().rposition(|e| e["before"].as_str() == Some(before)) {
+        return Ok(i);
+    }
+    let label: String = message.chars().take(80).collect();
+    let start: String = label.chars().take(40).collect();
+    let same: Vec<usize> = (0..entries.len())
+        .filter(|&i| entries[i]["label"].as_str().is_some_and(|l| !l.is_empty() && (label.starts_with(l) || l.starts_with(&start))))
+        .collect();
+    match same.as_slice() {
+        [i] => Ok(*i),
+        [] => Err("no snapshot found for that message"),
+        _ => Err("more than one snapshot has that message's words, and the conversation changed since, so which one is not known"),
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::find_for;
+    use serde_json::json;
+
+    #[test]
+    fn the_same_words_twice_find_their_own_snapshot() {
+        let entries = vec![
+            json!({"commit": "c1", "label": "repeat", "before": "k0"}),
+            json!({"commit": "c2", "label": "repeat", "before": "k1"}),
+        ];
+        assert_eq!(find_for(&entries, "k0", "repeat"), Ok(0), "the first message, not the last with those words");
+        assert_eq!(find_for(&entries, "k1", "repeat"), Ok(1));
+        // the conversation changed (compaction): the words alone are ambiguous, so nothing is restored
+        assert!(find_for(&entries, "other", "repeat").is_err());
+        // an older session without fingerprints: a label found once is used
+        let old = vec![json!({"commit": "c1", "label": "make a file"}), json!({"commit": "c2", "label": "edit it"})];
+        assert_eq!(find_for(&old, "x", "edit it"), Ok(1));
+        assert_eq!(find_for(&old, "x", "ünïcödé ".repeat(10).as_str()), Err("no snapshot found for that message"));
     }
 }
 

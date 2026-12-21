@@ -366,10 +366,9 @@ impl Repl {
         if key == 'f' || key == 'b' {
             let snaps = crate::snapshots::Snapshots::open(&self.agent.cfg.workdir(), &self.agent.session.dir)?;
             let entries = snaps.entries();
-            let label: String = text.chars().take(80).collect();
-            let found = entries.iter().rposition(|e| e["label"].as_str().map(|l| label.starts_with(l) || l.starts_with(&label[..label.len().min(40)])).unwrap_or(false));
-            match found {
-                Some(i) => {
+            let before = crate::session::sha_json(&self.agent.items()[..index]);
+            match crate::snapshots::find_for(&entries, &before, &text) {
+                Ok(i) => {
                     let commit = entries[i]["commit"].as_str().unwrap_or("").to_string();
                     let changes = snaps.changes_since(&commit)?;
                     let k = snaps.restore(&commit, &changes)?;
@@ -377,7 +376,7 @@ impl Repl {
                     crate::session::write_json(&self.agent.session.dir.join("snapshots.json"), &Value::Array(kept))?;
                     self.say(&format!("files: {k} restored to how they were before that message"));
                 }
-                None => self.say("files: no snapshot found for that message (snapshots start with flash 0.1 sessions); files unchanged"),
+                Err(why) => self.say(&format!("files: {why}; files unchanged")),
             }
         }
         if key == 'c' || key == 'b' {
