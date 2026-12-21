@@ -50,11 +50,8 @@ pub(super) enum Queued {
 impl Watch<'_> {
     /// Stop the turn and the command it is running. True the first time it is asked.
     pub fn stop(&self) -> bool {
-        if self.cancel.swap(true, Ordering::SeqCst) {
-            return false;
-        }
-        crate::tool::kill_running();
-        true
+        // the running command watches this flag and kills its own process group
+        !self.cancel.swap(true, Ordering::SeqCst)
     }
 
     /// Show side answers that have arrived.

@@ -6,19 +6,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-
-/// Process group of the running command, so Ctrl+C can kill it from the signal handler thread.
-pub static RUNNING_PGID: AtomicI32 = AtomicI32::new(0);
-
-/// Kill the running command's whole process group, if one is running.
-pub fn kill_running() {
-    let pg = RUNNING_PGID.load(Ordering::SeqCst);
-    if pg > 0 {
-        unsafe { libc::killpg(pg, libc::SIGKILL) };
-    }
-}
 
 pub fn spec(user: &str) -> Value {
     json!({
@@ -174,8 +163,9 @@ pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
         .process_group(0) // its own group: Ctrl+C in the terminal does not reach it; we kill the group ourselves
         .spawn()
         .map_err(BashError::Io)?;
+    // Stopping is per run: the caller's `cancel` flag (one per session) is watched below, and only this command's
+    // group is killed, so stopping one session never stops another's command.
     let pgid = child.id() as i32;
-    RUNNING_PGID.store(pgid, Ordering::SeqCst);
     let kill = || unsafe {
         libc::killpg(pgid, libc::SIGKILL);
     };
@@ -185,7 +175,6 @@ pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
         if cancel.load(Ordering::SeqCst) {
             kill();
             let _ = child.wait();
-            RUNNING_PGID.store(0, Ordering::SeqCst);
             return Err(BashError::Cancelled);
         }
         match child.try_wait().map_err(BashError::Io)? {
@@ -200,7 +189,6 @@ pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
             }
         }
     };
-    RUNNING_PGID.store(0, Ordering::SeqCst);
     let dur = t1.elapsed().as_secs_f64();
     let rc = status.code().unwrap_or_else(|| {
         use std::os::unix::process::ExitStatusExt;
@@ -431,5 +419,29 @@ mod tests {
         assert!(invalid_arguments("bash", &json!({"command": "ls", "timeout_s": "x"})).is_some());
         assert!(invalid_arguments("bash", &json!({"command": "ls", "timeout_s": "30"})).is_none());
         assert!(invalid_arguments("bash", &json!([1])).is_some());
+    }
+
+    #[test]
+    fn stopping_one_session_leaves_another_sessions_command_running() {
+        let d = std::env::temp_dir().join(format!("flash-cancel-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let sandbox = crate::sandbox::Sandbox::from_config(&crate::config::Config::default(), &d, &d, false);
+        let (stop_a, stop_b) = (AtomicBool::new(false), AtomicBool::new(false));
+        let run = |name: &str, cmd: &str, cancel: &AtomicBool| {
+            let out = d.join(name);
+            run_bash(&json!({"command": cmd}), &BashRun { default_timeout: 30, workdir: &d, outfile: &out, session_dir: &d,
+                                                          max_chars: 1000, cancel, sandbox: &sandbox })
+        };
+        std::thread::scope(|s| {
+            let a = s.spawn(|| run("a", "sleep 5", &stop_a));
+            let b = s.spawn(|| run("b", "sleep 1; echo b-finished", &stop_b));
+            std::thread::sleep(Duration::from_millis(300));
+            stop_a.store(true, Ordering::SeqCst); // session A is stopped while both commands run
+            assert!(matches!(a.join().unwrap(), Err(BashError::Cancelled)));
+            let b = b.join().unwrap().ok().expect("session B's command finished");
+            assert_eq!(b.exit_code, 0);
+            assert!(b.text.contains("b-finished"), "{}", b.text);
+        });
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
