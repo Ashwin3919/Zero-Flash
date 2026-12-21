@@ -402,6 +402,10 @@ impl Repl {
 
     /// /subtask: a helper agent in the background; its answer is added to the context when it finishes.
     fn start_subtask(&mut self, task: &str, write: bool) -> Result<()> {
+        // a session with no message yet is not saved: save it, so its answer has a session to come back to
+        if !self.agent.session.transcript_path().exists() {
+            self.agent.save()?;
+        }
         let exe = std::env::current_exe()?;
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("sub");
@@ -449,8 +453,9 @@ impl Repl {
             let text = format!("[a background subtask the person started has finished]\nTask: {task}\nResult:\n{}", out.trim_end());
             if origin != self.agent.session.dir {
                 keep_for_later(&origin, &text)?;
+                let id = origin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 crate::out!("{}", self.agent.ui.accent(&format!("● subtask done: {short} · it belongs to the session “{}”; \
-its answer is added there when you /resume it", commands::title(&origin))));
+its answer is added there when you /resume {id}", commands::title(&origin))));
                 continue;
             }
             crate::out!("{}", self.agent.ui.accent(&format!("● subtask done: {short}")));
