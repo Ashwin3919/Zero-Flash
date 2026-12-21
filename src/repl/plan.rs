@@ -9,6 +9,9 @@ use crate::session::Meta;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
+/// The status of a "plan" that is only the model's questions: never carried out.
+const QUESTION: &str = "waiting for your answer";
+
 fn plan_prompt(task: &str) -> String {
     format!(
         "[plan mode] Plan this task before doing it: {task}\n\nInvestigate as much as you need, but do not change \
@@ -72,6 +75,12 @@ enum Next {
 pub(super) fn plan(r: &mut Repl, arg: &str) -> Result<Flow> {
     match arg {
         "" => match saved(r) {
+            Some(p) if p.status == QUESTION => {
+                show(r, &p);
+                if let Some(a) = r.ask_line("the model asks before it can plan", "your answer (Esc or empty: later)") {
+                    propose(r, &p.task, refine_prompt(&a))?;
+                }
+            }
             Some(p) => {
                 show(r, &p);
                 if p.status != "carried out" {
@@ -88,6 +97,9 @@ pub(super) fn plan(r: &mut Repl, arg: &str) -> Result<Flow> {
         },
         "go" | "fresh" => {
             let Some(p) = saved(r) else { bail!("no plan kept in this session; /plan TASK makes one") };
+            if p.status == QUESTION {
+                bail!("there is no plan yet: the model asked questions first; /plan shows them for your answer");
+            }
             act(r, &p.task, &p.text, if arg == "go" { Next::Implement } else { Next::Fresh }, false)?;
         }
         "clear" => {
@@ -111,15 +123,16 @@ fn propose(r: &mut Repl, task: &str, first: String) -> Result<()> {
             r.say(&format!("no plan ({why}); nothing will be carried out · /plan TASK to try again"));
             return Ok(());
         }
-        save(r, task, &text, "proposed")?;
-        if asks_question(&text) {
+        let question = asks_question(&text);
+        save(r, task, &text, if question { QUESTION } else { "proposed" })?;
+        if question {
             match r.ask_line("the model asks before it can plan", "your answer (Esc or empty: answer later with /plan)") {
                 Some(a) => {
                     msg = refine_prompt(&a);
                     continue;
                 }
                 None => {
-                    r.say("plan kept with its questions · /plan picks it up");
+                    r.say("no plan yet: the model's questions wait for your answer · /plan answers them");
                     return Ok(());
                 }
             }
@@ -162,9 +175,11 @@ fn act(r: &mut Repl, task: &str, text: &str, next: Next, just_made: bool) -> Res
             }
         }
         Next::Fresh => {
-            set_status(r, "carried out in a fresh session")?;
+            let id = crate::session::new_session_id();
+            // whether it gets done is known in the new session, which records it; this one only says where it went
+            set_status(r, &format!("handed to a fresh session ({id})"))?;
             let from = r.agent.session.dir.clone();
-            let d = crate::commands::sessions_dir().join(crate::session::new_session_id());
+            let d = crate::commands::sessions_dir().join(&id);
             r.switch_to(&d, false)?;
             r.say(&format!("fresh session: only the plan and the project's instructions come along (the plan's session: {})",
                            crate::commands::title(&from)));
@@ -175,6 +190,8 @@ planned. Read what you need first: you start without that session's investigatio
             ))?;
             if out.status == Status::Done {
                 set_status(r, "carried out")?;
+            } else {
+                r.say("the plan is kept in this session · /plan go carries it on");
             }
         }
         Next::Refine(note) => propose(r, task, refine_prompt(&note))?,
