@@ -29,6 +29,16 @@ pub fn depth() -> u64 {
     std::env::var("FLASH_SUB_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(0)
 }
 
+/// Whether a background helper wrote its answer to the parent's inbox, and why it stopped early if it did not.
+static DELIVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static EARLY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn refuse(why: &str) -> Result<i32> {
+    println!("[subagent refused: {why}]");
+    *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = format!("refused: {why}");
+    Ok(2)
+}
+
 pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     if let Some(i) = args.iter().position(|a| a == "--follow-up") {
         return resume(args, i);
@@ -36,14 +46,36 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     // Only the interactive /subtask has a parent that may quit before the answer is ready.
     let background = std::env::var_os("FLASH_BACKGROUND_TASK").is_some();
     std::env::remove_var("FLASH_BACKGROUND_TASK");
+    let r = run_new(args, overrides, background);
+    // a background helper that stopped before its answer: its session still hears of it, exactly once
+    let parent = std::env::var("FLASH_SESSION").ok().filter(|p| Path::new(p).join(".state").is_dir());
+    if let (true, Some(p), false) = (background, parent, DELIVERED.load(std::sync::atomic::Ordering::SeqCst)) {
+        let why = match &r {
+            Err(e) => format!("{e:#}"),
+            Ok(code) => Some(EARLY.lock().unwrap_or_else(|e| e.into_inner()).clone()).filter(|w| !w.is_empty())
+                .unwrap_or_else(|| format!("it ended early (exit {code})")),
+        };
+        let task = read_question(args).unwrap_or_default();
+        let _ = to_inbox(Path::new(&p), &format!("[a background subtask the person started failed]\nTask: {task}\nWhy: {why}"));
+    }
+    r
+}
+
+/// One record in a session's inbox, read at its next model step (one write: readers skip partial lines).
+fn to_inbox(session: &Path, text: &str) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(session.join(".state/inbox.jsonl"))?;
+    file.write_all(format!("{}\n", json!({"subtask": text})).as_bytes())?;
+    Ok(())
+}
+
+fn run_new(args: &[String], overrides: &Map<String, Value>, background: bool) -> Result<i32> {
     let write = args.iter().any(|a| a == "--write");
     let task = read_question(args)?;
     let parent = std::env::var("FLASH_SESSION").ok().filter(|p| Path::new(p).join(".state").is_dir());
     let mut ov = inherit(overrides, parent.as_deref());
     if let Some(left) = parent.as_deref().and_then(|p| budget_left(Path::new(p))).filter(|_| !overrides.contains_key("max_cost_usd")) {
         if left <= 0.0 {
-            println!("[subagent refused: this session's max_cost_usd is spent; answer this yourself]");
-            return Ok(2);
+            return refuse("this session's max_cost_usd is spent; answer this yourself");
         }
         ov.insert("max_cost_usd".into(), json!(left));
     }
@@ -51,8 +83,7 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     let depth = depth();
     let max = user.u64("subagent_max_depth").unwrap_or(2);
     if depth >= max {
-        println!("[subagent refused: subagents may not start more subagents beyond depth {max}; answer this yourself]");
-        return Ok(2);
+        return refuse(&format!("subagents may not start more subagents beyond depth {max}; answer this yourself"));
     }
     let cwd = std::env::current_dir()?;
     ov.insert("workdir".into(), json!(cwd.display().to_string()));
@@ -106,10 +137,8 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     if let Some(p) = parent {
         report_to_parent(Path::new(&p), &agent, &task, status, &before);
         if background {
-            let text = format!("[a background subtask the person started has finished]\nTask: {task}\nResult:\n{output}");
-            let record = json!({"subtask": text});
-            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(Path::new(&p).join(".state/inbox.jsonl"))?;
-            file.write_all(format!("{record}\n").as_bytes())?;
+            to_inbox(Path::new(&p), &format!("[a background subtask the person started has finished]\nTask: {task}\nResult:\n{output}"))?;
+            DELIVERED.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
     // A closed parent's pipe can raise SIGPIPE. Persist the result and cost first.

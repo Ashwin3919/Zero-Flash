@@ -587,6 +587,33 @@ fn a_busy_folder_makes_the_next_turn_wait_until_it_is_free() {
 }
 
 #[test]
+fn a_flash_run_by_a_flash_command_does_not_wait_for_its_parent() {
+    let dir = Scratch::new("nested");
+    let mock = Mock::start(vec![answer("ready"), answer("child done")]);
+    assert!(flash(&dir, &mock, &["--json", "start"]).status.success());
+    let private = std::fs::read_dir(dir.0.join("home/snapshots")).unwrap().next().unwrap().unwrap().path();
+    let lock = std::fs::File::open(private.join("turn.lock")).unwrap();
+    lock.try_lock().unwrap(); // the parent's turn
+    let out = flash_cmd(&dir, &mock).env("FLASH_UNSANDBOXED", "1")
+        .args(["--resume", dir.session().to_str().unwrap(), "-p", "lint"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the flash that ran this command holds the folder"));
+    assert_eq!(mock.requests().len(), 2);
+}
+
+#[test]
+fn a_broken_snapshot_store_does_not_stop_the_turn() {
+    let dir = Scratch::new("brokensnap");
+    let mock = Mock::start(vec![answer("done")]);
+    std::fs::create_dir_all(dir.0.join("home")).unwrap();
+    std::fs::write(dir.0.join("home/snapshots"), "not a folder").unwrap();
+    let out = flash(&dir, &mock, &["-p", "hi"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no /undo checkpoint for this message"));
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
 fn background_answer_reaches_the_closed_parent_once() {
     let dir = Scratch::new("closed-parent");
     let mock = Mock::start(vec![answer("ready"), answer("unique-helper-answer"), answer("ok"), answer("ok")]);

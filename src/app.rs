@@ -99,9 +99,14 @@ fn session_prompt(dir: &Path, workdir: &Path, interactive: bool) -> Result<(Stri
 /// A snapshot before a message. If it takes more than a moment (a big folder's first one), say so, so the chat
 /// is not taken for frozen.
 fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str, before: &str, ui: &ui::Display,
-                      cancel: &std::sync::atomic::AtomicBool) -> Result<snapshots::Snapshots> {
-    // another Flash turn in this folder: wait for it (its changes must not show up in this turn's diff or undo)
-    let snaps = snapshots::Snapshots::open(work, session_dir, cancel, &|| ui.note(snapshots::WAITING))?;
+                      cancel: &std::sync::atomic::AtomicBool, nested: bool) -> Result<snapshots::Snapshots> {
+    // another Flash turn in this folder: wait for it (its changes must not show up in this turn's diff or undo).
+    // Not when this flash runs inside a flash command: the turn holding the folder is waiting for this one.
+    let snaps = if nested {
+        snapshots::Snapshots::open_now(work, session_dir)?
+    } else {
+        snapshots::Snapshots::open(work, session_dir, cancel, &|| ui.note(snapshots::WAITING))?
+    };
     std::thread::scope(|scope| {
         let job = scope.spawn(|| {
             snaps.checkpoint_for(label, before)?;
@@ -157,12 +162,16 @@ pub fn checkpoint(agent: &mut Agent, text: &str) -> Result<Option<snapshots::Sna
     }
     let before = session::sha_json(agent.items());
     let cancel = agent.cancel_flag();
-    match checkpoint_telling(&work, &agent.session.dir, text, &before, &agent.ui, &cancel) {
+    let nested = std::env::var_os("FLASH_SANDBOXED").is_some() || std::env::var_os("FLASH_UNSANDBOXED").is_some();
+    match checkpoint_telling(&work, &agent.session.dir, text, &before, &agent.ui, &cancel, nested) {
         Ok(snaps) => Ok(Some(snaps)),
         Err(e) if e.to_string() == snapshots::STOPPED_WAITING => Err(e),
         Err(e) => {
+            // the turn goes on without a checkpoint: a broken snapshot store must not stop all work
             agent.session.journal("snapshot_failed", json!({"error": e.to_string()}));
-            anyhow::bail!("turn did not start because Flash could not save an undo checkpoint: {e}");
+            let why = if nested && e.to_string() == snapshots::BUSY { "the flash that ran this command holds the folder".to_string() } else { e.to_string() };
+            agent.ui.note(&format!("no /undo checkpoint for this message ({why})"));
+            Ok(None)
         }
     }
 }

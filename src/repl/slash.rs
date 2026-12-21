@@ -336,7 +336,7 @@ fn resolve_dir(arg: &str) -> Result<PathBuf> {
 // ---- Conversation ---------------------------------------------------------------------------------------------- //
 
 fn diff(r: &mut Repl, arg: &str) -> Result<Flow> {
-    let snaps = crate::snapshots::Snapshots::view(&r.agent.cfg.workdir(), &r.agent.session.dir)?;
+    let snaps = crate::snapshots::Snapshots::open_now(&r.agent.cfg.workdir(), &r.agent.session.dir)?;
     let entries = snaps.entries();
     let arg = if arg == "last" { "" } else { arg };
     let base = if arg == "all" { entries.first() } else { entries.last() };
@@ -1605,7 +1605,7 @@ fn pick_vim(r: &Repl) -> Option<Choices> {
 }
 
 fn pick_diff(r: &Repl) -> Option<Choices> {
-    let snaps = crate::snapshots::Snapshots::view(&r.agent.cfg.workdir(), &r.agent.session.dir).ok()?;
+    let snaps = crate::snapshots::Snapshots::open_now(&r.agent.cfg.workdir(), &r.agent.session.dir).ok()?;
     let last = snaps.entries().last().cloned()?;
     let changes = snaps.changes_since(last["commit"].as_str().unwrap_or("")).unwrap_or_default();
     let mut items = vec![

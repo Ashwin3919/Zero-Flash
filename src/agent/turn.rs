@@ -199,7 +199,7 @@ impl Agent {
         let mut queued: Vec<String> = std::mem::take(&mut *self.inbox.lock().unwrap());
         if let Ok(text) = std::fs::read_to_string(self.session.state_dir.join("inbox.jsonl")) {
             let seen = self.session.n(Meta::InboxFileLines) as usize;
-            let lines: Vec<&str> = text.lines().collect();
+            let lines = whole_lines(&text);
             for l in lines.iter().skip(seen) {
                 let Ok(record) = serde_json::from_str::<Value>(l) else { continue };
                 if let Some(t) = record["subtask"].as_str() {
@@ -319,8 +319,20 @@ impl Agent {
     }
 }
 
+/// The lines that are complete: a record still being written (no newline yet) is read next time.
+fn whole_lines(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n').filter(|l| l.ends_with('\n')).map(str::trim_end).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_half_written_inbox_line_waits() {
+        assert_eq!(super::whole_lines("{\"a\":1}\n{\"b\":"), ["{\"a\":1}"]);
+        assert_eq!(super::whole_lines("x\ny\n"), ["x", "y"]);
+        assert!(super::whole_lines("").is_empty());
+    }
+
     use super::*;
 
     #[test]

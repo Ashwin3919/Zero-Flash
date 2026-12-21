@@ -387,8 +387,9 @@ A request trace with `previous_messages` reuses that many messages from the prec
 the entire prefix for equality before omitting it. `flash trace SESSION N` reconstructs the full request.
 
 The private snapshot repository has a per-folder lock held from checkpoint through final diff. A turn that finds
-it taken waits (the cancel flag ends the wait); plan-mode turns take no checkpoint and no lock, `/diff` opens
-without it, and `/undo` and `/rewind` fail at once when it is taken.
+it taken waits (the cancel flag ends the wait); plan-mode turns take no checkpoint and no lock; `/diff`,
+`/undo`, `/rewind` and a flash started by a flash command (it would wait for its own parent) fail at once when it
+is taken. A checkpoint that fails otherwise is journaled and the turn goes on without one.
 Before each message, `git add -A` into a private index (`.gitignore` honoured, files over 1 MB and
 `node_modules/`, `target/` … left out), `write-tree`, `commit-tree`, and a ref to keep it. `/diff` compares that
 commit with a fresh tree of the folder; `/undo` checks out modified and deleted paths and removes added ones.
@@ -438,7 +439,7 @@ budget) and repeats turns until the last line of a reply is `GOAL MET` (and the 
 most 7 per run; an error, a limit, the budget or the same reply twice pauses it. `/plan` (`repl/plan.rs`) runs
 planning turns in plan mode (read-only sandbox), keeps the plan in meta (`plan`), and offers implement, refine, or
 implement in a fresh session. A background `/subtask` writes its answer into the originating session's
-`.state/inbox.jsonl` before printing. The existing inbox cursor delivers that answer on the next model step,
+`.state/inbox.jsonl` before printing, or a failure record if it stops early; the reader takes only whole lines. The existing inbox cursor delivers that answer on the next model step,
 including after a restart. `/review` and `/security-review` run one turn in plan mode. `/context`
 estimates tokens per kind of content. `/memory`, `/add-dir`, `/cd` and `/config` change files or settings and queue a
 note so the model learns of the change with the next message.

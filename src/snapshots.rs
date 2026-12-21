@@ -169,8 +169,8 @@ pub struct Change {
 /// Shown while a turn waits for another Flash turn in the same folder.
 pub const WAITING: &str = "waiting for the other flash in this folder to finish its turn… (Esc stops)";
 /// The error when the person stops that wait.
-pub const STOPPED_WAITING: &str = "stopped while waiting for the other flash in this folder";
-const BUSY: &str = "another flash is running a turn in this folder; try again when it finishes";
+pub const STOPPED_WAITING: &str = "stopped while waiting for the other flash in this folder; the message was not sent";
+pub const BUSY: &str = "another flash is running a turn in this folder; try again when it finishes";
 
 /// How to take the folder's turn lock.
 enum Take<'a> {
@@ -178,8 +178,6 @@ enum Take<'a> {
     Now,
     /// Wait for it; the flag stops the wait, the function says it is waiting.
     Wait(&'a AtomicBool, &'a dyn Fn()),
-    /// Do not take it: only looking.
-    Never,
 }
 
 impl Drop for Snapshots {
@@ -202,8 +200,9 @@ impl Snapshots {
         Self::open_with(work, session_dir, windows_drive(work), &flash_home(), Take::Wait(cancel, waiting))
     }
 
-    /// Open to change files outside a turn (/undo, /rewind): fails at once while another Flash turn holds this
-    /// folder, since nothing watches Esc there.
+    /// Open outside a turn (/undo, /rewind, /diff, and a flash run by a flash command in the same folder): fails at
+    /// once while another Flash turn holds this folder, since nothing watches Esc there. /diff needs the lock too:
+    /// it stages the folder into the shared snapshot index.
     pub fn open_now(work: &Path, session_dir: &Path) -> Result<Snapshots> {
         if let Some(why) = off_here(work) {
             bail!("snapshots are off here: {why}");
@@ -211,13 +210,6 @@ impl Snapshots {
         Self::open_with(work, session_dir, windows_drive(work), &flash_home(), Take::Now)
     }
 
-    /// Open only to look (/diff): no folder lock, so it works while another turn runs.
-    pub fn view(work: &Path, session_dir: &Path) -> Result<Snapshots> {
-        if let Some(why) = off_here(work) {
-            bail!("snapshots are off here: {why}");
-        }
-        Self::open_with(work, session_dir, windows_drive(work), &flash_home(), Take::Never)
-    }
 
     /// `open`, told whether the folder is a slow (Windows) drive.
     #[cfg(test)]
@@ -231,7 +223,6 @@ impl Snapshots {
         let git_dir = home.join("snapshots").join(key);
         std::fs::create_dir_all(&git_dir)?;
         let lock = match take {
-            Take::Never => None,
             Take::Now | Take::Wait(..) => {
                 let lock = std::fs::OpenOptions::new().create(true).append(true).open(git_dir.join("turn.lock"))?;
                 let mut told = false;
@@ -564,8 +555,6 @@ mod tests {
         let s = Snapshots::open_as(&work, &base, false, &base.join("home")).unwrap();
         let c = s.checkpoint("edit a").unwrap();
         assert!(Snapshots::open_as(&work.join("."), &base.join("other"), false, &base.join("home")).is_err());
-        // /diff only looks: it opens while a turn holds the folder
-        assert!(Snapshots::open_with(&work, &base.join("other"), false, &base.join("home"), Take::Never).is_ok());
         // a turn waits; Esc ends the wait, after saying once that it waits
         let (stop, said) = (AtomicBool::new(false), std::cell::Cell::new(0));
         let waiting = || {

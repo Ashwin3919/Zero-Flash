@@ -159,7 +159,16 @@ impl Repl {
             let next = left.join("\n\n");
             view.resubmitting(&next);
             drop(snapshots);
-            snapshots = self.submit_watched(view, &next, &[])?;
+            match self.submit_watched(view, &next, &[]) {
+                Ok(s) => snapshots = s,
+                Err(e) => {
+                    // not sent: the typed messages stay queued for the next message
+                    self.agent.requeue(left);
+                    crate::out!("{}", self.agent.ui.warn(&format!("{e:#}")));
+                    snapshots = None;
+                    break;
+                }
+            }
         }
         stopped |= self.cancel.swap(false, Ordering::SeqCst);
         // the classic chat has no idle loop to show late side answers: wait for them here

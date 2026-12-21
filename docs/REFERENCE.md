@@ -253,9 +253,9 @@ Several run in parallel, they nest at most `subagent_max_depth` (2) levels, and 
 **Two flash sessions in one folder.** With snapshots on, one turn at a time changes a folder: a second turn
 waits until the first finishes (“waiting for the other flash in this folder”, Esc stops the wait and the message
 is not sent), so each turn's `/diff` and `/undo` hold only its own changes. Read-only turns (`/plan`, `/review`,
-plan mode) and read-only helpers do not wait, and neither does `/diff`; `/undo` and `/rewind` say so when the
-folder is busy. A helper the model starts shares its parent's turn. A failed checkpoint stops the turn before the
-first model call. For writers that should work at the same time, give each its own folder or Git worktree.
+plan mode) and read-only helpers do not wait; `/diff`, `/undo` and `/rewind` say so when the folder is busy. A
+helper or `flash -p` the model starts shares its parent's turn. If the checkpoint itself fails, the turn goes on
+and says it has no `/undo` checkpoint. For writers that should work at the same time, give each its own folder or Git worktree.
 
 **Stopping a goal.** Press Esc or Ctrl+C, or enter `/goal pause` during a turn or its verification command.
 Use `/goal resume` to continue. Without `--verify`, Flash labels completion as the model’s assessment.

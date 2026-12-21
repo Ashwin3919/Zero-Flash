@@ -794,3 +794,4 @@ mod changed_line_tests {
         assert!(line.contains("and 3 more"));
     }
 }
+
