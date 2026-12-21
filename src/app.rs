@@ -98,12 +98,14 @@ fn session_prompt(dir: &Path, workdir: &Path, interactive: bool) -> Result<(Stri
 
 /// A snapshot before a message. If it takes more than a moment (a big folder's first one), say so, so the chat
 /// is not taken for frozen.
-fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str, before: &str, ui: &ui::Display) -> Result<snapshots::Snapshots> {
+fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str, before: &str, ui: &ui::Display,
+                      cancel: &std::sync::atomic::AtomicBool) -> Result<snapshots::Snapshots> {
+    // another Flash turn in this folder: wait for it (its changes must not show up in this turn's diff or undo)
+    let snaps = snapshots::Snapshots::open(work, session_dir, cancel, &|| ui.note(snapshots::WAITING))?;
     std::thread::scope(|scope| {
         let job = scope.spawn(|| {
-            let snaps = snapshots::Snapshots::open(work, session_dir)?;
             snaps.checkpoint_for(label, before)?;
-            Ok(snaps)
+            Ok(())
         });
         let started = std::time::Instant::now();
         let mut told = false;
@@ -115,7 +117,8 @@ fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str, before: &str
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         job.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the snapshot failed")))
-    })
+    })?;
+    Ok(snaps)
 }
 
 /// The person's message: a snapshot of the files first (for /undo), the context block in front of a session's
@@ -141,6 +144,10 @@ pub fn checkpoint(agent: &mut Agent, text: &str) -> Result<Option<snapshots::Sna
     if !agent.cfg.bool("snapshots", true) {
         return Ok(None);
     }
+    // a read-only turn (plan mode) changes no files: no checkpoint, and no waiting for another turn in this folder
+    if agent.plan_mode() {
+        return Ok(None);
+    }
     let work = agent.cfg.workdir();
     if snapshots::off_here(&work).is_some() {
         if let Some(why) = snapshots::off_notice(&work) {
@@ -149,8 +156,10 @@ pub fn checkpoint(agent: &mut Agent, text: &str) -> Result<Option<snapshots::Sna
         return Ok(None);
     }
     let before = session::sha_json(agent.items());
-    match checkpoint_telling(&work, &agent.session.dir, text, &before, &agent.ui) {
+    let cancel = agent.cancel_flag();
+    match checkpoint_telling(&work, &agent.session.dir, text, &before, &agent.ui, &cancel) {
         Ok(snaps) => Ok(Some(snaps)),
+        Err(e) if e.to_string() == snapshots::STOPPED_WAITING => Err(e),
         Err(e) => {
             agent.session.journal("snapshot_failed", json!({"error": e.to_string()}));
             anyhow::bail!("turn did not start because Flash could not save an undo checkpoint: {e}");

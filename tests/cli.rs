@@ -565,7 +565,7 @@ fn project_instructions_survive_compaction() {
 }
 
 #[test]
-fn a_busy_folder_rejects_an_edit_before_the_model_runs() {
+fn a_busy_folder_makes_the_next_turn_wait_until_it_is_free() {
     let dir = Scratch::new("busy");
     let mock = Mock::start(vec![answer("ready"), tool_call("touch safe.txt"), answer("done")]);
     assert!(flash(&dir, &mock, &["--json", "start"]).status.success());
@@ -573,19 +573,17 @@ fn a_busy_folder_rejects_an_edit_before_the_model_runs() {
     let lock = std::fs::File::open(private.join("turn.lock")).unwrap();
     lock.try_lock().unwrap();
     let session = dir.session();
-    let args = ["--json", "--resume", session.to_str().unwrap(), "edit"];
-    let blocked = flash(&dir, &mock, &args);
-    assert_eq!(blocked.status.code(), Some(1));
-    let result = json_lines(&blocked).pop().unwrap();
-    assert_eq!(result["status"], "error");
-    assert!(result["summary"].as_str().unwrap().contains("separate worktree"));
-    assert_eq!(result["files_changed"], json!([]));
-    assert_eq!(mock.requests().len(), 1);
+    let child = flash_cmd(&dir, &mock).args(["--json", "--resume", session.to_str().unwrap(), "edit"])
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(mock.requests().len(), 1, "no model call while another turn holds the folder");
     assert!(!dir.work().join("safe.txt").exists());
     drop(lock);
-    let retry = flash(&dir, &mock, &args);
-    assert!(retry.status.success());
-    assert_eq!(json_lines(&retry).last().unwrap()["files_changed"][0]["path"], "safe.txt");
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(String::from_utf8_lossy(&done.stdout).contains("waiting for the other flash in this folder")
+        || String::from_utf8_lossy(&done.stderr).contains("waiting for the other flash in this folder"), "it said it was waiting");
+    assert_eq!(json_lines(&done).last().unwrap()["files_changed"][0]["path"], "safe.txt");
 }
 
 #[test]

@@ -102,6 +102,14 @@ impl Agent {
     pub fn set_plan_mode(&mut self, on: bool) {
         self.plan_mode = on;
     }
+    /// In plan mode: commands cannot change files.
+    pub fn plan_mode(&self) -> bool {
+        self.plan_mode
+    }
+    /// The flag that stops this session's work (Esc, a cancel from the editor).
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
     /// Stop runs before a model call once the session's input + output tokens reach `limit` (None: no limit). The
     /// run ends as stopped_max_cost, its summary naming the token budget.
     pub fn set_token_limit(&mut self, limit: Option<u64>) {

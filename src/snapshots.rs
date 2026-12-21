@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const LEFT_OUT: &str = "node_modules/\n.venv/\nvenv/\n__pycache__/\n*.pyc\n.mypy_cache/\n.pytest_cache/\n.ruff_cache/\n.tox/\n.DS_Store\ntarget/\n";
@@ -151,7 +152,8 @@ fn exclude_line(path: &str) -> String {
 pub struct Snapshots {
     // Held from the checkpoint through the final diff. A Git index lock alone cannot
     // prevent another session's edits from appearing in this turn's result.
-    lock: std::fs::File,
+    // None when opened only to look (/diff).
+    lock: Option<std::fs::File>,
     git_dir: PathBuf,
     work: PathBuf,
     list: PathBuf, // <session>/snapshots.json
@@ -164,34 +166,97 @@ pub struct Change {
     pub path: String,
 }
 
+/// Shown while a turn waits for another Flash turn in the same folder.
+pub const WAITING: &str = "waiting for the other flash in this folder to finish its turn… (Esc stops)";
+/// The error when the person stops that wait.
+pub const STOPPED_WAITING: &str = "stopped while waiting for the other flash in this folder";
+const BUSY: &str = "another flash is running a turn in this folder; try again when it finishes";
+
+/// How to take the folder's turn lock.
+enum Take<'a> {
+    /// Fail at once if it is taken.
+    Now,
+    /// Wait for it; the flag stops the wait, the function says it is waiting.
+    Wait(&'a AtomicBool, &'a dyn Fn()),
+    /// Do not take it: only looking.
+    Never,
+}
+
 impl Drop for Snapshots {
     fn drop(&mut self) {
         // Another thread may be spawning a process that briefly inherits the file.
         // Release ownership now so the next turn can start immediately.
-        let _ = self.lock.unlock();
+        if let Some(lock) = &self.lock {
+            let _ = lock.unlock();
+        }
     }
 }
 
 impl Snapshots {
-    pub fn open(work: &Path, session_dir: &Path) -> Result<Snapshots> {
+    /// Open for a turn or an undo: waits while another Flash turn holds this folder. `waiting` is called once
+    /// when it starts to wait; `cancel` (Esc) stops the wait.
+    pub fn open(work: &Path, session_dir: &Path, cancel: &AtomicBool, waiting: &dyn Fn()) -> Result<Snapshots> {
         if let Some(why) = off_here(work) {
             bail!("snapshots are off here: {why}");
         }
-        Self::open_as(work, session_dir, windows_drive(work), &flash_home())
+        Self::open_with(work, session_dir, windows_drive(work), &flash_home(), Take::Wait(cancel, waiting))
+    }
+
+    /// Open to change files outside a turn (/undo, /rewind): fails at once while another Flash turn holds this
+    /// folder, since nothing watches Esc there.
+    pub fn open_now(work: &Path, session_dir: &Path) -> Result<Snapshots> {
+        if let Some(why) = off_here(work) {
+            bail!("snapshots are off here: {why}");
+        }
+        Self::open_with(work, session_dir, windows_drive(work), &flash_home(), Take::Now)
+    }
+
+    /// Open only to look (/diff): no folder lock, so it works while another turn runs.
+    pub fn view(work: &Path, session_dir: &Path) -> Result<Snapshots> {
+        if let Some(why) = off_here(work) {
+            bail!("snapshots are off here: {why}");
+        }
+        Self::open_with(work, session_dir, windows_drive(work), &flash_home(), Take::Never)
     }
 
     /// `open`, told whether the folder is a slow (Windows) drive.
+    #[cfg(test)]
     fn open_as(work: &Path, session_dir: &Path, slow: bool, home: &Path) -> Result<Snapshots> {
+        Self::open_with(work, session_dir, slow, home, Take::Now)
+    }
+
+    fn open_with(work: &Path, session_dir: &Path, slow: bool, home: &Path, take: Take) -> Result<Snapshots> {
         let work = std::fs::canonicalize(work)?;
         let key = &crate::session::sha(work.display().to_string().as_bytes())[..16];
         let git_dir = home.join("snapshots").join(key);
         std::fs::create_dir_all(&git_dir)?;
-        let lock = std::fs::OpenOptions::new().create(true).append(true).open(git_dir.join("turn.lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => bail!("another Flash turn is using this folder. Retry when it finishes or use a separate worktree"),
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-        }
+        let lock = match take {
+            Take::Never => None,
+            Take::Now | Take::Wait(..) => {
+                let lock = std::fs::OpenOptions::new().create(true).append(true).open(git_dir.join("turn.lock"))?;
+                let mut told = false;
+                loop {
+                    match lock.try_lock() {
+                        Ok(()) => break,
+                        Err(std::fs::TryLockError::WouldBlock) => match &take {
+                            Take::Wait(cancel, waiting) => {
+                                if cancel.load(Ordering::SeqCst) {
+                                    bail!("{STOPPED_WAITING}");
+                                }
+                                if !told {
+                                    waiting();
+                                    told = true;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            }
+                            _ => bail!("{BUSY}"),
+                        },
+                        Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+                    }
+                }
+                Some(lock)
+            }
+        };
         let s = Snapshots { lock, git_dir, work, list: session_dir.join("snapshots.json"), slow };
         if !s.git_dir.join("HEAD").exists() {
             let init = Command::new("git").args(["init", "-q", "--bare"]).arg(&s.git_dir).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").output()?;
@@ -499,6 +564,16 @@ mod tests {
         let s = Snapshots::open_as(&work, &base, false, &base.join("home")).unwrap();
         let c = s.checkpoint("edit a").unwrap();
         assert!(Snapshots::open_as(&work.join("."), &base.join("other"), false, &base.join("home")).is_err());
+        // /diff only looks: it opens while a turn holds the folder
+        assert!(Snapshots::open_with(&work, &base.join("other"), false, &base.join("home"), Take::Never).is_ok());
+        // a turn waits; Esc ends the wait, after saying once that it waits
+        let (stop, said) = (AtomicBool::new(false), std::cell::Cell::new(0));
+        let waiting = || {
+            said.set(said.get() + 1);
+            stop.store(true, Ordering::SeqCst);
+        };
+        let e = Snapshots::open_with(&work, &base.join("other"), false, &base.join("home"), Take::Wait(&stop, &waiting)).err().unwrap();
+        assert_eq!((e.to_string().as_str(), said.get()), (STOPPED_WAITING, 1));
         drop(s);
         let s = Snapshots::open_as(&work, &base, false, &base.join("home")).unwrap();
         std::fs::write(work.join("a.txt"), "two").unwrap();

@@ -129,7 +129,8 @@ impl Repl {
         let before = (m.n(Meta::Turn), m.n(Meta::InputTokens), m.n(Meta::OutputTokens), m.n(Meta::ToolCalls));
         let mut stopped = false;
         let (full, images) = self.prepare_message(text);
-        let mut snapshots = submit(&mut self.agent, &full, &images)?;
+        // under the watch: a wait for another turn in this folder can be stopped with Esc
+        let mut snapshots = self.submit_watched(view, &full, &images)?;
         let mut last;
         loop {
             match self.watch(view, crate::agent::Agent::run_turn).unwrap_or(Err(Interrupted)) {
@@ -158,7 +159,7 @@ impl Repl {
             let next = left.join("\n\n");
             view.resubmitting(&next);
             drop(snapshots);
-            snapshots = submit(&mut self.agent, &next, &[])?;
+            snapshots = self.submit_watched(view, &next, &[])?;
         }
         stopped |= self.cancel.swap(false, Ordering::SeqCst);
         // the classic chat has no idle loop to show late side answers: wait for them here
@@ -215,6 +216,17 @@ impl Repl {
             self.watch(&mut Classic::default(), job)
         };
         result.unwrap_or(Err(crate::tool::BashError::Cancelled))
+    }
+
+    /// Submit a message while the keys are watched. Stopped while waiting for the folder: the message is not sent.
+    fn submit_watched(&mut self, view: &mut dyn TurnView, text: &str, images: &[(String, String)])
+        -> Result<Option<crate::snapshots::Snapshots>> {
+        let r = self.watch(view, |agent| submit(agent, text, images))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the message could not be sent")));
+        if r.is_err() {
+            self.cancel.store(false, Ordering::SeqCst);
+        }
+        r
     }
 
     fn watch<T: Send>(&mut self, view: &mut dyn TurnView, job: impl FnOnce(&mut crate::agent::Agent) -> T + Send) -> std::thread::Result<T> {

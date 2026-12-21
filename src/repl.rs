@@ -376,7 +376,7 @@ impl Repl {
             return Ok(());
         }
         if key == 'f' || key == 'b' {
-            let snaps = crate::snapshots::Snapshots::open(&self.agent.cfg.workdir(), &self.agent.session.dir)?;
+            let snaps = crate::snapshots::Snapshots::open_now(&self.agent.cfg.workdir(), &self.agent.session.dir)?;
             let entries = snaps.entries();
             let before = crate::session::sha_json(&self.agent.items()[..index]);
             match crate::snapshots::find_for(&entries, &before, &text) {

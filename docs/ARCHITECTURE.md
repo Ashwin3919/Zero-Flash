@@ -386,7 +386,9 @@ JSON is written as Python's `json.dumps(indent=1, ensure_ascii=False)` would, vi
 A request trace with `previous_messages` reuses that many messages from the preceding request. Flash checks
 the entire prefix for equality before omitting it. `flash trace SESSION N` reconstructs the full request.
 
-The private snapshot repository has a per-folder lock held from checkpoint through final diff.
+The private snapshot repository has a per-folder lock held from checkpoint through final diff. A turn that finds
+it taken waits (the cancel flag ends the wait); plan-mode turns take no checkpoint and no lock, `/diff` opens
+without it, and `/undo` and `/rewind` fail at once when it is taken.
 Before each message, `git add -A` into a private index (`.gitignore` honoured, files over 1 MB and
 `node_modules/`, `target/` … left out), `write-tree`, `commit-tree`, and a ref to keep it. `/diff` compares that
 commit with a fresh tree of the folder; `/undo` checks out modified and deleted paths and removes added ones.
