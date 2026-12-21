@@ -207,19 +207,13 @@ pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
         status.signal().map(|s| -s).unwrap_or(-1)
     });
 
-    let raw = read_capped(outfile).map_err(BashError::Io)?;
-    let mut text = String::from_utf8_lossy(&raw).into_owned();
-    if text.starts_with(&prefix) {
-        text.drain(..prefix.len());
-    }
-    let chars = text.chars().count();
-    let shown = truncate_middle(&text, max_chars, Some(&outfile.display().to_string()));
+    let (shown, chars) = read_output(outfile, prefix.as_bytes(), max_chars).map_err(BashError::Io)?;
     let tail = if killed {
         format!("[killed after {timeout}s timeout]")
     } else {
         format!("[exit {rc}, {dur:.1}s]")
     };
-    let shown = match sandbox.hint(&text) {
+    let shown = match sandbox.hint(&shown) {
         Some(h) if rc != 0 => format!("{shown}\n{h}"),
         _ => shown,
     };
@@ -229,6 +223,80 @@ pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
         format!("{}\n", shown.trim_end_matches('\n'))
     };
     Ok(BashOutcome { text: body + &tail, exit_code: rc, killed, duration: dur, chars })
+}
+
+/// What the model sees of a command's output file (after `prefix`, the command line written first), and how many
+/// characters the output has: all of it when it has at most `max_chars`, else its first and last characters around
+/// a note (as `truncate_middle`). A big output is never read whole: only its two ends are, and its characters are
+/// counted a piece at a time, so a command that prints megabytes costs kilobytes of memory.
+fn read_output(path: &Path, prefix: &[u8], max_chars: usize) -> std::io::Result<(String, usize)> {
+    let full = path.display().to_string();
+    if max_chars == 0 {
+        let raw = read_capped(path)?;
+        let body = raw.strip_prefix(prefix).unwrap_or(&raw);
+        let text = String::from_utf8_lossy(body).into_owned();
+        let n = text.chars().count();
+        return Ok((text, n));
+    }
+    let mut f = File::open(path)?;
+    let size = f.metadata()?.len();
+    let mut start = vec![0u8; prefix.len().min(size as usize)];
+    f.read_exact(&mut start)?;
+    let skip = if start == prefix { prefix.len() as u64 } else { 0 };
+    let body = size - skip;
+    let (head_n, tail_n) = (max_chars / 2, max_chars - max_chars / 2);
+    // Bytes that always hold this many characters, at most 4 bytes each.
+    let end = (tail_n as u64 + 1) * 4;
+    f.seek(SeekFrom::Start(skip))?;
+    if body <= 2 * end {
+        let mut raw = Vec::with_capacity(body as usize);
+        f.read_to_end(&mut raw)?;
+        let text = String::from_utf8_lossy(&raw);
+        return Ok((truncate_middle(&text, max_chars, Some(&full)), text.chars().count()));
+    }
+    let chars = count_chars(&mut f)?; // more than max_chars: the body is over 4 bytes a character
+    let mut head = vec![0u8; end as usize];
+    f.seek(SeekFrom::Start(skip))?;
+    f.read_exact(&mut head)?;
+    let h: String = String::from_utf8_lossy(&head).chars().take(head_n).collect();
+    let mut tail = vec![0u8; end as usize];
+    f.seek(SeekFrom::Start(size - end))?;
+    f.read_exact(&mut tail)?;
+    let from = tail.iter().take(4).position(|b| b & 0xC0 != 0x80).unwrap_or(0); // start on a character
+    let tail = String::from_utf8_lossy(&tail[from..]);
+    let t: String = tail.chars().skip(tail.chars().count().saturating_sub(tail_n)).collect();
+    let removed = chars.saturating_sub(head_n + tail_n);
+    Ok((format!("{h}\n…[{removed} chars truncated; full output: {full}]…\n{t}"), chars))
+}
+
+/// The characters from here to the end of `f`, as `String::from_utf8_lossy` would make them, read 64 KB at a time.
+fn count_chars(f: &mut File) -> std::io::Result<usize> {
+    let mut buf = vec![0u8; 64 * 1024];
+    let (mut n, mut kept) = (0usize, 0usize); // `kept`: the bytes of a character cut by the last read, moved to the front
+    loop {
+        let got = f.read(&mut buf[kept..])?;
+        let len = kept + got;
+        kept = 0;
+        let mut chunks = buf[..len].utf8_chunks().peekable();
+        while let Some(c) = chunks.next() {
+            n += c.valid().chars().count();
+            let bad = c.invalid().len();
+            if bad == 0 {
+                continue;
+            }
+            if got > 0 && chunks.peek().is_none() {
+                kept = bad; // at the end of a read it may be a character cut in two: decode it with what follows
+            } else {
+                n += 1; // one U+FFFD, as from_utf8_lossy
+            }
+        }
+        if kept > 0 {
+            buf.copy_within(len - kept..len, 0);
+        }
+        if got == 0 {
+            return Ok(n);
+        }
+    }
 }
 
 /// At most 4 MB of an output file: the first and last 2 MB of a bigger one.
@@ -267,6 +335,36 @@ mod tests {
         assert_eq!(truncate_middle("abcdef", 10, None), "abcdef");
         assert_eq!(truncate_middle("abcdefghij", 4, Some("/x")), "ab\n…[6 chars truncated; full output: /x]…\nij");
         assert_eq!(truncate_middle("ééééé", 2, None), "é\n…[3 chars truncated]…\né");
+    }
+
+    #[test]
+    fn output_is_read_by_its_ends_as_it_was_read_whole() {
+        let dir = std::env::temp_dir().join(format!("flash-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.txt");
+        let prefix = b"$ cmd\n";
+        // The old way: the whole file as text, then truncate_middle.
+        let whole = |body: &[u8], max: usize| {
+            let text = String::from_utf8_lossy(body).into_owned();
+            (truncate_middle(&text, max, Some(&path.display().to_string())), text.chars().count())
+        };
+        let mut bodies: Vec<Vec<u8>> = vec![b"".to_vec(), b"short".to_vec()];
+        bodies.push("x".repeat(500_000).into_bytes());
+        bodies.push("aé€😀".repeat(40_000).into_bytes()); // 1-4 byte characters, cut across 64 KB reads
+        let mut bad = "ok ".repeat(30_000).into_bytes();
+        bad.extend_from_slice(&[0xff, 0xe2, 0x82, b'z', 0x80, 0xf0, 0x9f]);
+        bad.extend("é".repeat(30_000).bytes());
+        bad.push(0xe2);
+        bodies.push(bad);
+        for body in &bodies {
+            for max in [10, 101, 4000, 40_000, 2_000_000] {
+                let mut file = prefix.to_vec();
+                file.extend_from_slice(body);
+                std::fs::write(&path, &file).unwrap();
+                assert_eq!(read_output(&path, prefix, max).unwrap(), whole(body, max), "{} bytes, max {max}", body.len());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

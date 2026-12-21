@@ -395,8 +395,9 @@ impl Provider for Anthropic {
             ("x-api-key", key.to_string()),
             ("user-agent", format!("flash/{}", env!("CARGO_PKG_VERSION"))),
         ];
-        req.sent = Some(params.clone());
-        let stream = post_stream(req.cfg, &url, &headers, &params)?;
+        let stream = post_stream(req.cfg, &url, &headers, &params);
+        req.sent = Some(params); // for the trace: moved, not copied
+        let stream = stream?;
 
         let mut reply = Assembly::default();
         let on_text = &mut req.on_text;

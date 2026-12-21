@@ -18,20 +18,76 @@ pub fn now() -> f64 {
 }
 
 pub fn sha(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    let mut h = Sha256::new();
+    h.update(data);
+    hex(h)
 }
 
-/// Python's json.dumps(indent=1, ensure_ascii=False) + "\n", written atomically.
-pub fn write_json(path: &Path, data: &Value) -> Result<Vec<u8>> {
-    let mut raw = Vec::new();
-    let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
-    let mut ser = serde_json::Serializer::with_formatter(&mut raw, fmt);
-    serde::Serialize::serialize(data, &mut ser)?;
-    raw.push(b'\n');
+/// What tells a file was written again: size, modified and changed times, and which file it is.
+type Stamp = (u64, i64, i64, i64, i64, u64, u64);
+
+/// `path`'s stamp, or None when it cannot be trusted: a file system that keeps whole seconds only could miss a
+/// same-size edit made within the second, so such a file is always read.
+fn stamp(path: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    if m.mtime_nsec() == 0 && m.ctime_nsec() == 0 {
+        return None;
+    }
+    Some((m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.ino(), m.dev()))
+}
+
+/// Python's json.dumps(indent=1, ensure_ascii=False) + "\n", written atomically. Returns the file's sha256.
+/// Written as it is serialized, so a big transcript is never held a second time as text.
+pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Result<String> {
     let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
-    std::fs::write(&tmp, &raw)?;
+    let mut w = Hashing { out: std::io::BufWriter::new(File::create(&tmp)?), hash: Sha256::new() };
+    let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
+    data.serialize(&mut serde_json::Serializer::with_formatter(&mut w, fmt))?;
+    w.write_all(b"\n")?;
+    w.out.into_inner().map_err(|e| e.into_error())?;
     std::fs::rename(&tmp, path)?;
-    Ok(raw)
+    Ok(hex(w.hash))
+}
+
+/// A writer that hashes what goes through it.
+struct Hashing<W: Write> {
+    out: W,
+    hash: Sha256,
+}
+
+impl<W: Write> Write for Hashing<W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(b)?;
+        self.hash.update(&b[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn hex(h: Sha256) -> String {
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `sha(serde_json::to_string(data))`, without making that string.
+pub fn sha_json<T: serde::Serialize + ?Sized>(data: &T) -> String {
+    let mut w = Hashing { out: std::io::sink(), hash: Sha256::new() };
+    let _ = serde_json::to_writer(&mut w, data);
+    hex(w.hash)
+}
+
+/// `{"<key>": value}` for write_json, without copying the value into a new JSON object first.
+pub struct Keyed<'a, T: ?Sized>(pub &'a str, pub &'a T);
+
+impl<T: serde::Serialize + ?Sized> serde::Serialize for Keyed<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(Some(1))?;
+        m.serialize_entry(self.0, self.1)?;
+        m.end()
+    }
 }
 
 /// The local time, formatted with strftime.
@@ -122,6 +178,8 @@ pub struct Session {
     pub edited_pending: bool,
     transcript_sha: String,
     saved_len: usize,
+    /// transcript.json's file stamp when its hash was last taken: while it is the same, the file is not read again.
+    seen: Option<Stamp>,
     _lock: Option<File>,
 }
 
@@ -145,7 +203,7 @@ impl Session {
             Value::Object(m) => m,
             _ => unreachable!(),
         };
-        Ok(Session { dir, log_dir, state_dir, out_dir, meta, edited_pending: false, transcript_sha: String::new(), saved_len: 0, _lock: None })
+        Ok(Session { dir, log_dir, state_dir, out_dir, meta, edited_pending: false, transcript_sha: String::new(), saved_len: 0, seen: None, _lock: None })
     }
 
     /// One process per session: an advisory lock, like Freehand's.
@@ -224,6 +282,7 @@ impl Session {
             Ok(raw) => match parse_items(&raw) {
                 Ok(items) => {
                     self.transcript_sha = sha(&raw);
+                    self.seen = stamp(&p);
                     items
                 }
                 Err(_) => {
@@ -240,8 +299,8 @@ impl Session {
 
     // ---- transcript ---------------------------------------------------------------------------------------- //
     pub fn save_transcript(&mut self, items: &[Value], good: bool) -> Result<()> {
-        let raw = write_json(&self.transcript_path(), &json!({"items": items}))?;
-        self.transcript_sha = sha(&raw);
+        self.transcript_sha = write_json(&self.transcript_path(), &Keyed("items", items))?;
+        self.seen = stamp(&self.transcript_path());
         self.saved_len = items.len();
         self.set(Meta::TranscriptSha, json!(self.transcript_sha));
         // An edited transcript becomes "last good" only once the API has accepted it.
@@ -254,7 +313,13 @@ impl Session {
     /// Adopt transcript.json if someone (usually the model, through bash) changed it since we wrote it. Items
     /// appended in memory since then (this turn's output and tool results) are kept after the edited ones.
     pub fn load_if_edited(&mut self, items: &mut Vec<Value>) -> Loaded {
-        let Ok(raw) = std::fs::read(self.transcript_path()) else { return Loaded::Same };
+        let path = self.transcript_path();
+        let now = stamp(&path);
+        if now.is_some() && now == self.seen {
+            return Loaded::Same; // not written since: no need to read and hash it
+        }
+        let Ok(raw) = std::fs::read(&path) else { return Loaded::Same };
+        self.seen = now;
         let h = sha(&raw);
         if h == self.transcript_sha {
             return Loaded::Same;
@@ -336,7 +401,14 @@ mod tests {
     fn json_matches_python_layout() {
         let dir = std::env::temp_dir().join(format!("flash-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let raw = write_json(&dir.join("t.json"), &json!({"items": [{"role": "user", "content": "é"}], "e": []})).unwrap();
+        let hash = write_json(&dir.join("t.json"), &json!({"items": [{"role": "user", "content": "é"}], "e": []})).unwrap();
+        let raw = std::fs::read(dir.join("t.json")).unwrap();
+        assert_eq!(hash, sha(&raw));
+        let v = json!([{"a": "é", "b": [1, 2.5, null]}]);
+        assert_eq!(sha_json(&v), sha(serde_json::to_string(&v).unwrap().as_bytes()));
+        let items = [json!({"role": "user", "content": "é"})];
+        write_json(&dir.join("k.json"), &Keyed("items", &items[..])).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("k.json")).unwrap(), "{\n \"items\": [\n  {\n   \"role\": \"user\",\n   \"content\": \"é\"\n  }\n ]\n}\n");
         // python3 -c 'import json;print(json.dumps({"items":[{"role":"user","content":"é"}],"e":[]},indent=1,ensure_ascii=False))'
         assert_eq!(String::from_utf8(raw).unwrap(), "{\n \"items\": [\n  {\n   \"role\": \"user\",\n   \"content\": \"é\"\n  }\n ],\n \"e\": []\n}\n");
     }
@@ -358,6 +430,13 @@ mod tests {
         }
         assert_eq!(items, vec![json!({"n": 3}), json!({"n": 4})]);
         assert!(s.edited_pending);
+        // An edit of the same size, in place and at once, is still seen.
+        s.save_transcript(&items, true).unwrap();
+        assert!(matches!(s.load_if_edited(&mut items), Loaded::Same));
+        let text = std::fs::read_to_string(s.transcript_path()).unwrap();
+        std::fs::write(s.transcript_path(), text.replace("\"n\": 4", "\"n\": 5")).unwrap();
+        assert!(matches!(s.load_if_edited(&mut items), Loaded::Edited { .. }), "a same-size edit was missed");
+        assert_eq!(items[1], json!({"n": 5}));
     }
 
     #[test]

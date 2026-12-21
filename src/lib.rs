@@ -41,3 +41,27 @@ pub mod tui;
 pub mod ui;
 pub mod web;
 pub mod websettings;
+
+/// Give memory freed since the last call back to the system. The allocator keeps freed memory for reuse, so after
+/// one big command output or request the process stayed that big; called between steps, it shrinks back.
+pub fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t) -> libc::size_t;
+        }
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+/// Fewer allocator arenas: each thread that allocates would otherwise get its own, each keeping its own free memory.
+pub fn lean_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+}

@@ -46,7 +46,8 @@ pub fn note(names: &[String], command: &str) -> String {
 
 fn expand(v: &Value) -> String {
     let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-    Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").unwrap().replace_all(&s, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_default()).into_owned()
+    static VAR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    VAR.get_or_init(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").unwrap()).replace_all(&s, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_default()).into_owned()
 }
 
 fn describe(spec: &Value) -> String {

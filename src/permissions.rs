@@ -365,15 +365,25 @@ pub fn guard(cmd: &str) -> Option<String> {
     None
 }
 
+/// The first deny_commands pattern `cmd` matches. The patterns are compiled once, and again only when they change.
+fn denied_by(patterns: &[String], cmd: &str) -> Option<String> {
+    static COMPILED: std::sync::Mutex<(Vec<String>, Vec<Regex>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+    let mut c = COMPILED.lock().unwrap_or_else(|e| e.into_inner());
+    if c.0 != patterns {
+        *c = (patterns.to_vec(), patterns.iter().filter_map(|r| Regex::new(r).ok()).collect());
+    }
+    c.1.iter().find(|r| r.is_match(cmd)).map(|r| r.as_str().to_string())
+}
+
 /// What to do with a command before it runs. `extra_allow` are prefixes allowed for this session only.
 pub fn check(cfg: &Config, cmd: &str, workdir: &Path, extra_allow: &[String]) -> Check {
-    let deny: Vec<Regex> = cfg
+    let patterns: Vec<String> = cfg
         .get("deny_commands")
         .and_then(|d| d.as_array())
-        .map(|a| a.iter().filter_map(|r| r.as_str().and_then(|r| Regex::new(r).ok())).collect())
+        .map(|a| a.iter().filter_map(|r| r.as_str().map(String::from)).collect())
         .unwrap_or_default();
-    if let Some(r) = deny.iter().find(|r| r.is_match(cmd)) {
-        return Check::Denied(format!("matches the person's deny_commands pattern {}", r.as_str()));
+    if let Some(p) = denied_by(&patterns, cmd) {
+        return Check::Denied(format!("matches the person's deny_commands pattern {p}"));
     }
     if let Some(why) = guard(cmd) {
         return Check::Ask(why); // before yolo and allow lists: these always reach the person

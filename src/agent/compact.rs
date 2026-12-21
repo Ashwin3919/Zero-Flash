@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 impl Agent {
     pub(super) fn fingerprint(items: &[Value]) -> String {
-        crate::session::sha(serde_json::to_string(items).unwrap_or_default().as_bytes())
+        crate::session::sha_json(items) // the same hash, without a text copy of the conversation
     }
 
     pub(super) fn request_key(&self) -> String {
@@ -116,7 +116,7 @@ impl Agent {
         }
         let tag = &crate::session::sha(format!("{}", crate::session::now()).as_bytes())[..8];
         let archive = self.session.out_dir.join(format!("compaction-{:04}-{tag}.json", self.session.n(Meta::Turn)));
-        let _ = crate::session::write_json(&archive, &json!({"items": old}));
+        let _ = crate::session::write_json(&archive, &crate::session::Keyed("items", &old));
         let old_n = self.items.len();
         self.items = replacement;
         self.session.remove(Meta::CompactionUsage);

@@ -19,7 +19,8 @@ pub(super) fn short_line(s: &str) -> String {
 /// `@path` mentions: a file's text is added to the message (up to 256 KB), a folder's listing; images are
 /// attached by find_images. Returns the message and what was included.
 pub fn expand_mentions(text: &str, workdir: &Path) -> (String, Vec<String>) {
-    let re = regex::Regex::new(r"(^|\s)@([^\s]+)").unwrap();
+    static MENTION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = MENTION.get_or_init(|| regex::Regex::new(r"(^|\s)@([^\s]+)").unwrap());
     let mut extra = String::new();
     let mut names = vec![];
     for c in re.captures_iter(text) {

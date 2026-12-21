@@ -80,6 +80,7 @@ impl Agent {
     /// Run until the model replies without a tool call, or a stop condition. Err only when stopped (Ctrl+C).
     pub fn run_turn(&mut self) -> Result<Outcome, Interrupted> {
         let out = self.run_turn_inner();
+        crate::give_back_memory();
         if let Ok(o) = &out {
             let summary: String = o.summary.chars().take(2000).collect();
             hooks::run("post_turn", json!({"status": o.status.as_str(), "summary": summary, "turn": self.session.n(Meta::Turn),
@@ -103,6 +104,7 @@ impl Agent {
                 return Err(Interrupted);
             }
             self.adopt_edits("before the call");
+            crate::give_back_memory(); // what the last step's output and request freed
             self.flush_notes();
             self.deliver_queued();
             self.session.add(Meta::Turn, 1);
