@@ -106,13 +106,21 @@ impl Sandbox {
         s
     }
 
+    /// What a command prints when the sandbox refused it something.
+    pub const REFUSALS: [&'static str; 5] =
+        ["Operation not permitted", "Read-only file system", "Permission denied", "Could not resolve host", "Network is unreachable"];
+
     /// A hint for the model when a sandboxed command was refused something.
     pub fn hint(&self, output: &str) -> Option<String> {
+        self.hint_if(refused(output.as_bytes()))
+    }
+
+    /// The hint, when the output was seen to say a refusal (`refused`).
+    pub fn hint_if(&self, refused: bool) -> Option<String> {
         if self.mode == Mode::Off {
             return None;
         }
-        let refused = ["Operation not permitted", "Read-only file system", "Permission denied", "Could not resolve host", "Network is unreachable"];
-        refused.iter().any(|r| output.contains(r)).then(|| {
+        refused.then(|| {
             let what = match self.mode {
                 Mode::ReadOnly => "writes are blocked (read-only sandbox; plan mode or \"sandbox\": \"read-only\")",
                 _ => "writes outside the working directory are blocked (workspace-write sandbox)",
@@ -121,6 +129,15 @@ impl Sandbox {
                     if self.network { "" } else { "; network access is off" })
         })
     }
+}
+
+/// Whether `output` says one of the sandbox's refusals (Sandbox::REFUSALS).
+pub fn refused(output: &[u8]) -> bool {
+    static RE: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::bytes::Regex::new(&Sandbox::REFUSALS.iter().map(|r| regex::escape(r)).collect::<Vec<_>>().join("|")).unwrap()
+    });
+    re.is_match(output)
 }
 
 #[cfg(test)]

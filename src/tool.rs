@@ -207,13 +207,13 @@ pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
         status.signal().map(|s| -s).unwrap_or(-1)
     });
 
-    let (shown, chars) = read_output(outfile, prefix.as_bytes(), max_chars).map_err(BashError::Io)?;
+    let Output { shown, chars, refused } = read_output(outfile, prefix.as_bytes(), max_chars).map_err(BashError::Io)?;
     let tail = if killed {
         format!("[killed after {timeout}s timeout]")
     } else {
         format!("[exit {rc}, {dur:.1}s]")
     };
-    let shown = match sandbox.hint(&shown) {
+    let shown = match sandbox.hint_if(refused) {
         Some(h) if rc != 0 => format!("{shown}\n{h}"),
         _ => shown,
     };
@@ -225,18 +225,29 @@ pub fn run_bash(args: &Value, run: &BashRun) -> Result<BashOutcome, BashError> {
     Ok(BashOutcome { text: body + &tail, exit_code: rc, killed, duration: dur, chars })
 }
 
-/// What the model sees of a command's output file (after `prefix`, the command line written first), and how many
-/// characters the output has: all of it when it has at most `max_chars`, else its first and last characters around
-/// a note (as `truncate_middle`). A big output is never read whole: only its two ends are, and its characters are
-/// counted a piece at a time, so a command that prints megabytes costs kilobytes of memory.
-fn read_output(path: &Path, prefix: &[u8], max_chars: usize) -> std::io::Result<(String, usize)> {
+/// A command's output as the model sees it.
+struct Output {
+    shown: String,
+    chars: usize,  // the whole output's characters (estimated past COUNT_LIMIT bytes)
+    refused: bool, // it says a sandbox refusal (sandbox::refused) in what was read of it
+}
+
+/// Bytes of an output whose characters are counted exactly; past them each byte counts as one, so a command that
+/// printed gigabytes costs a bounded read.
+const COUNT_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// What the model sees of a command's output file (after `prefix`, the command line written first): all of it when
+/// it has at most `max_chars` characters, else its first and last characters around a note (as `truncate_middle`).
+/// A big output is never held whole: its two ends are read, and its characters counted (and refusals looked for) a
+/// piece at a time, up to COUNT_LIMIT bytes.
+fn read_output(path: &Path, prefix: &[u8], max_chars: usize) -> std::io::Result<Output> {
     let full = path.display().to_string();
     if max_chars == 0 {
         let raw = read_capped(path)?;
         let body = raw.strip_prefix(prefix).unwrap_or(&raw);
         let text = String::from_utf8_lossy(body).into_owned();
-        let n = text.chars().count();
-        return Ok((text, n));
+        let (chars, refused) = (text.chars().count(), crate::sandbox::refused(body));
+        return Ok(Output { shown: text, chars, refused });
     }
     let mut f = File::open(path)?;
     let size = f.metadata()?.len();
@@ -252,9 +263,12 @@ fn read_output(path: &Path, prefix: &[u8], max_chars: usize) -> std::io::Result<
         let mut raw = Vec::with_capacity(body as usize);
         f.read_to_end(&mut raw)?;
         let text = String::from_utf8_lossy(&raw);
-        return Ok((truncate_middle(&text, max_chars, Some(&full)), text.chars().count()));
+        let shown = truncate_middle(&text, max_chars, Some(&full));
+        return Ok(Output { shown, chars: text.chars().count(), refused: crate::sandbox::refused(&raw) });
     }
-    let chars = count_chars(&mut f)?; // more than max_chars: the body is over 4 bytes a character
+    // More than max_chars: the body is over 4 bytes a character.
+    let (counted, mut refused) = count_chars(&mut f, body.min(COUNT_LIMIT))?;
+    let chars = counted + body.saturating_sub(COUNT_LIMIT) as usize;
     let mut head = vec![0u8; end as usize];
     f.seek(SeekFrom::Start(skip))?;
     f.read_exact(&mut head)?;
@@ -262,20 +276,32 @@ fn read_output(path: &Path, prefix: &[u8], max_chars: usize) -> std::io::Result<
     let mut tail = vec![0u8; end as usize];
     f.seek(SeekFrom::Start(size - end))?;
     f.read_exact(&mut tail)?;
+    refused |= crate::sandbox::refused(&tail);
     let from = tail.iter().take(4).position(|b| b & 0xC0 != 0x80).unwrap_or(0); // start on a character
     let tail = String::from_utf8_lossy(&tail[from..]);
     let t: String = tail.chars().skip(tail.chars().count().saturating_sub(tail_n)).collect();
     let removed = chars.saturating_sub(head_n + tail_n);
-    Ok((format!("{h}\n…[{removed} chars truncated; full output: {full}]…\n{t}"), chars))
+    let about = if body > COUNT_LIMIT { "about " } else { "" };
+    Ok(Output { shown: format!("{h}\n…[{about}{removed} chars truncated; full output: {full}]…\n{t}"), chars, refused })
 }
 
-/// The characters from here to the end of `f`, as `String::from_utf8_lossy` would make them, read 64 KB at a time.
-fn count_chars(f: &mut File) -> std::io::Result<usize> {
+/// The characters in the next `limit` bytes of `f`, as `String::from_utf8_lossy` would make them, and whether they
+/// say a sandbox refusal; read 64 KB at a time.
+fn count_chars(f: &mut File, limit: u64) -> std::io::Result<(usize, bool)> {
+    const SEAM: usize = 64; // longer than any refusal: kept from the end of each read, so one cut in two is found
     let mut buf = vec![0u8; 64 * 1024];
-    let (mut n, mut kept) = (0usize, 0usize); // `kept`: the bytes of a character cut by the last read, moved to the front
+    let mut seam: Vec<u8> = Vec::new();
+    let mut f = f.take(limit);
+    let (mut n, mut kept, mut refused) = (0usize, 0usize, false); // `kept`: bytes of a character cut by the last read
     loop {
         let got = f.read(&mut buf[kept..])?;
         let len = kept + got;
+        if !refused {
+            seam.extend_from_slice(&buf[kept..len.min(kept + SEAM)]);
+            refused = crate::sandbox::refused(&seam) || crate::sandbox::refused(&buf[kept..len]);
+            seam.clear();
+            seam.extend_from_slice(&buf[len.saturating_sub(SEAM).max(kept)..len]);
+        }
         kept = 0;
         let mut chunks = buf[..len].utf8_chunks().peekable();
         while let Some(c) = chunks.next() {
@@ -294,7 +320,7 @@ fn count_chars(f: &mut File) -> std::io::Result<usize> {
             buf.copy_within(len - kept..len, 0);
         }
         if got == 0 {
-            return Ok(n);
+            return Ok((n, refused));
         }
     }
 }
@@ -361,9 +387,40 @@ mod tests {
                 let mut file = prefix.to_vec();
                 file.extend_from_slice(body);
                 std::fs::write(&path, &file).unwrap();
-                assert_eq!(read_output(&path, prefix, max).unwrap(), whole(body, max), "{} bytes, max {max}", body.len());
+                let o = read_output(&path, prefix, max).unwrap();
+                assert_eq!((o.shown, o.chars), whole(body, max), "{} bytes, max {max}", body.len());
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refusal_anywhere_is_seen_and_a_huge_output_costs_a_bounded_read() {
+        let dir = std::env::temp_dir().join(format!("flash-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.txt");
+        let prefix = b"$ cmd\n";
+        let write = |body: &[u8]| {
+            let mut file = prefix.to_vec();
+            file.extend_from_slice(body);
+            std::fs::write(&path, file).unwrap();
+        };
+        // In the middle, cut out of what is shown.
+        write(format!("{}Permission denied{}", "a".repeat(200_000), "b".repeat(200_000)).as_bytes());
+        let o = read_output(&path, prefix, 40_000).unwrap();
+        assert!(o.refused && !o.shown.contains("Permission denied"));
+        // Cut in two by a 64 KB read.
+        let at = 64 * 1024 - prefix.len() - 7;
+        write(format!("{}Read-only file system{}", "a".repeat(at), "b".repeat(300_000)).as_bytes());
+        assert!(read_output(&path, prefix, 40_000).unwrap().refused);
+        write("c".repeat(300_000).as_bytes());
+        assert!(!read_output(&path, prefix, 40_000).unwrap().refused);
+        // Past COUNT_LIMIT the rest is estimated, and the note says so.
+        let big = COUNT_LIMIT as usize + 8 * 1024 * 1024;
+        write(&vec![b'x'; big]);
+        let o = read_output(&path, prefix, 40_000).unwrap();
+        assert_eq!(o.chars, big);
+        assert!(o.shown.contains(&format!("…[about {} chars truncated", big - 40_000)), "{}", &o.shown[19_990..20_100]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
