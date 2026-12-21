@@ -238,10 +238,7 @@ impl Agent {
             .filter_map(|(i, m)| {
                 let has_result = m["content"].as_array().map(|c| c.iter().any(|b| b["type"] == "tool_result")).unwrap_or(false);
                 let t = compaction::text(&m["content"]);
-                let t = match t.find("</context>") {
-                    Some(k) if t.starts_with("<context>") => t[k + 10..].trim_start().to_string(),
-                    _ => t,
-                };
+                let t = compaction::without_context(&t).to_string();
                 (!has_result && !t.starts_with("[harness]") && !t.starts_with("[the person ran") && !t.starts_with(compaction::PREFIX) && !t.trim().is_empty())
                     .then_some((i, t))
             })

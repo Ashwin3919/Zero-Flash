@@ -101,7 +101,10 @@ impl Agent {
             parts.push(format!("{}{}", if split { "## Current Task (Early Messages)\n" } else { "" }, reply.trim()));
         }
         let summary = parts.join("\n\n");
-        let mut replacement = vec![self.provider.user(&format!("{}{summary}{}", compaction::PREFIX, compaction::SUFFIX))];
+        // The context block (environment, AGENTS.md, skills) rode in the first message, which is now summarized:
+        // put it back, read afresh, in front of the summary, so instructions never depend on the summary keeping them.
+        let context = crate::context::block(&self.cfg.workdir(), &self.cfg);
+        let mut replacement = vec![self.provider.user(&format!("{context}{}{summary}{}", compaction::PREFIX, compaction::SUFFIX))];
         replacement.extend(prep.kept.iter().cloned());
         let old = Value::Array(self.items.clone());
         if summary.is_empty() || compaction::estimate(&Value::Array(replacement.clone())) >= compaction::estimate(&old) {
