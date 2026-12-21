@@ -21,6 +21,20 @@ pub fn sha(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What tells a file was written again: size, modified and changed times, and which file it is.
+type Stamp = (u64, i64, i64, i64, i64, u64, u64);
+
+/// `path`'s stamp, or None when it cannot be trusted: a file system that keeps whole seconds only could miss a
+/// same-size edit made within the second, so such a file is always read.
+fn stamp(path: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    if m.mtime_nsec() == 0 && m.ctime_nsec() == 0 {
+        return None;
+    }
+    Some((m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.ino(), m.dev()))
+}
+
 /// Python's json.dumps(indent=1, ensure_ascii=False) + "\n", written atomically. Returns the file's sha256.
 /// Written as it is serialized, so a big transcript is never held a second time as text.
 pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Result<String> {
@@ -148,6 +162,8 @@ pub struct Session {
     pub edited_pending: bool,
     transcript_sha: String,
     saved_len: usize,
+    /// transcript.json's file stamp when its hash was last taken: while it is the same, the file is not read again.
+    seen: Option<Stamp>,
     _lock: Option<File>,
 }
 
@@ -171,7 +187,7 @@ impl Session {
             Value::Object(m) => m,
             _ => unreachable!(),
         };
-        Ok(Session { dir, log_dir, state_dir, out_dir, meta, edited_pending: false, transcript_sha: String::new(), saved_len: 0, _lock: None })
+        Ok(Session { dir, log_dir, state_dir, out_dir, meta, edited_pending: false, transcript_sha: String::new(), saved_len: 0, seen: None, _lock: None })
     }
 
     /// One process per session: an advisory lock, like Freehand's.
@@ -250,6 +266,7 @@ impl Session {
             Ok(raw) => match parse_items(&raw) {
                 Ok(items) => {
                     self.transcript_sha = sha(&raw);
+                    self.seen = stamp(&p);
                     items
                 }
                 Err(_) => {
@@ -267,6 +284,7 @@ impl Session {
     // ---- transcript ---------------------------------------------------------------------------------------- //
     pub fn save_transcript(&mut self, items: &[Value], good: bool) -> Result<()> {
         self.transcript_sha = write_json(&self.transcript_path(), &Keyed("items", items))?;
+        self.seen = stamp(&self.transcript_path());
         self.saved_len = items.len();
         self.set(Meta::TranscriptSha, json!(self.transcript_sha));
         // An edited transcript becomes "last good" only once the API has accepted it.
@@ -279,7 +297,13 @@ impl Session {
     /// Adopt transcript.json if someone (usually the model, through bash) changed it since we wrote it. Items
     /// appended in memory since then (this turn's output and tool results) are kept after the edited ones.
     pub fn load_if_edited(&mut self, items: &mut Vec<Value>) -> Loaded {
-        let Ok(raw) = std::fs::read(self.transcript_path()) else { return Loaded::Same };
+        let path = self.transcript_path();
+        let now = stamp(&path);
+        if now.is_some() && now == self.seen {
+            return Loaded::Same; // not written since: no need to read and hash it
+        }
+        let Ok(raw) = std::fs::read(&path) else { return Loaded::Same };
+        self.seen = now;
         let h = sha(&raw);
         if h == self.transcript_sha {
             return Loaded::Same;
@@ -388,6 +412,13 @@ mod tests {
         }
         assert_eq!(items, vec![json!({"n": 3}), json!({"n": 4})]);
         assert!(s.edited_pending);
+        // An edit of the same size, in place and at once, is still seen.
+        s.save_transcript(&items, true).unwrap();
+        assert!(matches!(s.load_if_edited(&mut items), Loaded::Same));
+        let text = std::fs::read_to_string(s.transcript_path()).unwrap();
+        std::fs::write(s.transcript_path(), text.replace("\"n\": 4", "\"n\": 5")).unwrap();
+        assert!(matches!(s.load_if_edited(&mut items), Loaded::Edited { .. }), "a same-size edit was missed");
+        assert_eq!(items[1], json!({"n": 5}));
     }
 
     #[test]
