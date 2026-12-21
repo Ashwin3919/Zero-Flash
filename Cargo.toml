@@ -28,3 +28,5 @@ ureq = { version = "2.10", default-features = false, features = ["tls", "proxy-f
 opt-level = 3
 lto = true
 strip = true
+codegen-units = 1 # one unit: a smaller binary, so less of it is loaded into memory
+# panic = "abort" would shrink it further, but a panic in the snapshot or turn thread is caught and reported today

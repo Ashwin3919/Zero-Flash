@@ -231,13 +231,16 @@ pub fn prompt(items: &[Value], previous: &str, split: bool) -> String {
 /// The API's way of saying the context no longer fits.
 pub fn overflow(status: u16, code: Option<&str>, body: &str) -> bool {
     use regex::Regex;
-    if Regex::new(r"(?i)rate limit|too many requests|throttl").unwrap().is_match(body) {
+    use std::sync::OnceLock;
+    static LIMIT: OnceLock<Regex> = OnceLock::new();
+    static FULL: OnceLock<Regex> = OnceLock::new();
+    if LIMIT.get_or_init(|| Regex::new(r"(?i)rate limit|too many requests|throttl").unwrap()).is_match(body) {
         return false;
     }
     status == 413
         || code == Some("context_length_exceeded")
-        || Regex::new(r"(?i)context[_ ](?:length|window).*(?:exceed|limit)|exceeds.*context (?:window|length)|maximum context|prompt (?:is )?too long|input token count.*exceeds|maximum prompt length|exceeded model token limit|context window exceeds|reduce the length of the messages|exceeds the available context size|exceeded the model's context size")
-            .unwrap()
+        || FULL.get_or_init(|| Regex::new(r"(?i)context[_ ](?:length|window).*(?:exceed|limit)|exceeds.*context (?:window|length)|maximum context|prompt (?:is )?too long|input token count.*exceeds|maximum prompt length|exceeded model token limit|context window exceeds|reduce the length of the messages|exceeds the available context size|exceeded the model's context size")
+            .unwrap())
             .is_match(body)
 }
 
