@@ -177,11 +177,16 @@ impl Agent {
         }
     }
 
-    /// max_turns for this run, or max_cost_usd for the session.
+    /// max_turns for this run, a front end's token limit, or max_cost_usd for the session.
     fn limit_reached(&self, start_turn: u64) -> Option<Outcome> {
         let max_turns = self.cfg.u64("max_turns").unwrap_or(u64::MAX);
         if self.session.n(Meta::Turn) - start_turn >= max_turns {
             return Some(Outcome::new(Status::StoppedMaxTurns, format!("max_turns={max_turns} reached")));
+        }
+        if let Some(limit) = self.token_limit {
+            if self.session.n(Meta::InputTokens) + self.session.n(Meta::OutputTokens) >= limit {
+                return Some(Outcome::new(Status::StoppedMaxCost, "the token budget is used up"));
+            }
         }
         let cap = self.cfg.f64("max_cost_usd")?;
         (self.session.f(Meta::CostUsd) >= cap).then(|| Outcome::new(Status::StoppedMaxCost, format!("max_cost_usd={cap} reached")))

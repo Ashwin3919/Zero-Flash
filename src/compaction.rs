@@ -114,9 +114,18 @@ fn calls_and_results(item: &Value) -> (Vec<String>, Vec<String>) {
     (calls, results)
 }
 
+/// A message's text without the `<context>` block in front of it (a session's first message, and a summary, carry one).
+pub fn without_context(t: &str) -> &str {
+    match t.find("</context>") {
+        Some(k) if t.starts_with("<context>") => t[k + "</context>".len()..].trim_start(),
+        _ => t,
+    }
+}
+
 fn user_start(item: &Value) -> bool {
     item["role"] == "user" && calls_and_results(item).1.is_empty() && {
         let t = text(&item["content"]);
+        let t = without_context(&t);
         !t.starts_with("[harness]") && !t.starts_with(PREFIX)
     }
 }
@@ -130,7 +139,8 @@ pub struct Prepared {
 
 /// Where to cut: keep about `keep` tokens of recent messages, never splitting a tool call from its result.
 pub fn prepare(items: &[Value], keep: u64) -> Option<Prepared> {
-    let first = items.first().map(|i| text(&i["content"])).unwrap_or_default();
+    let first_text = items.first().map(|i| text(&i["content"])).unwrap_or_default();
+    let first = without_context(&first_text);
     let start = usize::from(first.starts_with(PREFIX) && first.ends_with(SUFFIX));
     let previous = if start == 1 { first[PREFIX.len()..first.len() - SUFFIX.len()].to_string() } else { String::new() };
     let mut pending: HashSet<String> = HashSet::new();
@@ -273,6 +283,13 @@ mod tests {
         assert_eq!(threshold(Some(1_000_000), &s(Some(80))), Some(800_000), "a percent of the window");
         assert_eq!(threshold(Some(100_000), &s(Some(95))), Some(83_616), "never past the window's edge");
         assert_eq!(threshold(None, &s(Some(80))), None, "no window: no percent");
+        // a summary with the context block in front is still read as the previous summary
+        let summary = json!({"role": "user", "content": format!("<context>\n<project_instructions>x</project_instructions>\n</context>\n\n{PREFIX}old facts{SUFFIX}")});
+        let mut again = vec![summary];
+        again.extend(items[1..].iter().cloned());
+        assert_eq!(prepare(&again, 500).unwrap().previous, "old facts");
+        assert_eq!(without_context("<context>\na\n</context>\n\nhello"), "hello");
+        assert_eq!(without_context("hello"), "hello");
         assert!(overflow(400, None, "prompt is too long: 300000 tokens"));
         assert!(!overflow(429, None, "rate limit: too many requests"));
     }

@@ -544,3 +544,22 @@ fn set_changes_a_setting_for_the_run() {
     let bad = Command::new(env!("CARGO_BIN_EXE_flash")).args(["--set", "no-value", "-p", "x"]).output().unwrap();
     assert!(String::from_utf8_lossy(&bad.stderr).contains("--set takes KEY=VALUE"));
 }
+
+#[test]
+fn project_instructions_survive_compaction() {
+    let dir = Scratch::new("compact-instructions");
+    std::fs::write(dir.work().join("AGENTS.md"), "Always run the linter XYZZY-RULE before you finish.").unwrap();
+    // a medium output, a big one that passes the threshold (the medium one is summarized), the summary, which
+    // leaves the rule out, then the answer
+    let mock = Mock::start(vec![tool_call("head -c 4000 /dev/zero | tr '\\0' x"), tool_call("head -c 12000 /dev/zero | tr '\\0' y"),
+                                answer("## Goal\nfill the file"), answer("done")]);
+    let out = flash(&dir, &mock, &["--set", r#"compaction={"enabled": true, "threshold_tokens": 2000, "keep_recent_tokens": 100}"#,
+                                   "-p", "fill the file"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let reqs = mock.requests();
+    let after = reqs.iter().rev().find(|r| r.to_string().contains("<summary>"))
+        .unwrap_or_else(|| panic!("no compaction: {}", String::from_utf8_lossy(&out.stderr)));
+    let first = first_user_message(after);
+    assert!(first.contains("compacted into the following summary"), "{first}");
+    assert!(first.contains("XYZZY-RULE"), "AGENTS.md is back in front of the summary: {first}");
+}

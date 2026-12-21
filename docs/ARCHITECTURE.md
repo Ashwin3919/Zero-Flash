@@ -92,7 +92,7 @@ Process model:
 | `provider/mod.rs` | `Provider` trait, `Request`/`Reply`/`Usage`, HTTP POST + SSE reader, key lookup, image loading |
 | `provider/anthropic.rs` | Messages API: wire format, thinking, cache breakpoints, system notes; `Assembly` builds a reply from stream events |
 | `provider/chat.rs` | Chat Completions: wire format, reasoning passthrough, effort fields per vendor; `Assembly` for stream chunks |
-| `tool.rs` | bash spec, argument checks, process-group execution (`BashRun`), timeout, output capture, `kill_running` |
+| `tool.rs` | bash spec, argument checks, process-group execution (`BashRun`), timeout, output capture |
 | `permissions.rs` | command classification (auto/ask/yolo), segment parsing, remembered prefixes |
 | `sandbox.rs` | Seatbelt profile / bubblewrap argv for workspace-write and read-only |
 | `hooks.rs` | user lifecycle hooks (`pre_bash` can block) |
@@ -242,8 +242,9 @@ args ─ invalid_arguments() ─► permissions::check() ─► approver (chat /
 ```
 
 The process group matters twice: Ctrl+C in the terminal does not reach the command, and killing the group also
-kills anything it started. `RUNNING_PGID` is a global so the signal handler, Esc in chat, ACP cancel and the web
-stop button can all kill the running command.
+kills anything it started. Stopping is per session: the signal handler, Esc in chat, ACP cancel and the web stop
+button set that session's `cancel` flag, and the running command, which checks it every 20 ms, kills its own group.
+There is no global, so stopping one ACP session never stops another's command.
 
 Environment for commands: the parent environment plus `FLASH_SESSION` (and `FREEHAND_SESSION`) pointing at the
 session directory, and `FLASH_SANDBOXED=1` when sandboxed (a sandbox cannot be started inside another).
@@ -320,6 +321,8 @@ Port of Freehand's `compaction.py` (itself adapted from pi-mono, MIT).
   `[Tool result]: …` capped at 2000 chars) and sent with a fixed system prompt and a checkpoint format (Goal,
   Constraints, Progress, Decisions, Next Steps, Critical Context), with no tools, using the chore model if set.
 - **Replace.** `[summary message] + kept items`, only if it is smaller and the transcript did not change meanwhile.
+  The summary message carries the context block (`context::block`, read afresh) in front of it, so AGENTS.md and the
+  environment stay in the context however the summary was written.
   The full old history is archived to `log/outputs/compaction-*.json`.
 
 ## 11. Subagents and the chore model
@@ -327,7 +330,9 @@ Port of Freehand's `compaction.py` (itself adapted from pi-mono, MIT).
 `flash sub "QUESTION"` is an ordinary headless session with differences:
 
 - Its config starts from the parent session's (`$FLASH_SESSION/config.json`): provider, model, service, chore and
-  subagent models, limits. `subagent_model` or `chore_model` replaces the model when set.
+  subagent models, limits (`max_turns`). `subagent_model` or `chore_model` replaces the model when set. Its
+  `max_cost_usd` is what is left of the parent's (cap minus the parent's cost so far, which counts its helpers); with
+  nothing left it refuses.
 - Read-only unless `--write`: a read-only sandbox, or, where none can be made (Linux without bwrap, or already inside
   a sandbox), `permissions: ask`, which refuses everything not plainly read-only.
 - `FLASH_SUB_DEPTH` is incremented for its commands; at `subagent_max_depth` the command refuses.
@@ -360,7 +365,8 @@ A cost is shown only when the service reported the cost of every call (OpenRoute
   config.json                  merged settings (wins on resume)
   task.md                      the first message
   transcript.json              the model's editable context
-  snapshots.json               checkpoints of this session: [{commit, label, ts}]
+  snapshots.json               checkpoints of this session: [{commit, label, ts, before}] (before: hash of the
+                               conversation up to that message, what /rewind matches)
   log/journal.jsonl            one line per event: user, model_call, tool_call, tool_result, approved,
                                tool_blocked, transcript_edit, compaction, subagent, retry, finish …
   log/harness.log              human-readable status lines
@@ -419,9 +425,15 @@ a note, nothing saved (`Agent::side_question`). `/btw` typed while a turn runs i
 (`Aside`: a copy of the settings and the transcript as last saved, its own provider); the answer prints above the
 live area and its cost is added when the turn ends. `/rewind` truncates the transcript before a chosen user message and,
 optionally, restores the files from that message's snapshot; the message returns to the input box. `/compact FOCUS`
-forces a compaction with the focus appended to the summary prompt. `/goal` repeats turns until the reply ends with
-`GOAL MET` (at most 7). `/subtask` starts `flash sub` as a background process and adds its answer to the context when
-it finishes. `/review`, `/security-review` and `/plan` run one turn in plan mode (read-only sandbox). `/context`
+forces a compaction with the focus appended to the summary prompt. Turns in the chat return the engine's `Outcome`
+(status and reply), and the workflows act on the status: a turn that did not finish never leads to the next step.
+`/goal` (`repl/goal.rs`) keeps the goal in meta (`goal`: objective, status, turns, tokens, optional check command and
+budget) and repeats turns until the last line of a reply is `GOAL MET` (and the check exits 0) or `GOAL BLOCKED`, at
+most 7 per run; an error, a limit, the budget or the same reply twice pauses it. `/plan` (`repl/plan.rs`) runs
+planning turns in plan mode (read-only sandbox), keeps the plan in meta (`plan`), and offers implement, refine, or
+implement in a fresh session. `/subtask` starts `flash sub` as a background process and adds its answer to the context
+of the session that started it when it finishes (kept in that session's `.state/kept-subtasks.jsonl` until it is open
+again). `/review` and `/security-review` run one turn in plan mode. `/context`
 estimates tokens per kind of content. `/memory`, `/add-dir`, `/cd` and `/config` change files or settings and queue a
 note so the model learns of the change with the next message.
 

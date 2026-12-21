@@ -21,7 +21,7 @@ numbers, and nothing about your process. Work in the current directory.";
 /// The parent's settings a helper inherits, so it uses the same service and limits.
 const INHERITED: &[&str] = &[
     "provider", "api_base", "api_key_env", "model", "reasoning_effort", "chore_model", "subagent_model",
-    "subagent_max_depth", "deny_commands", "allow_commands", "context_window", "backup_model",
+    "subagent_max_depth", "deny_commands", "allow_commands", "context_window", "backup_model", "max_turns",
 ];
 
 /// How deep in a chain of helpers this process is (0: started by a person).
@@ -37,6 +37,13 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     let task = read_question(args)?;
     let parent = std::env::var("FLASH_SESSION").ok().filter(|p| Path::new(p).join(".state").is_dir());
     let mut ov = inherit(overrides, parent.as_deref());
+    if let Some(left) = parent.as_deref().and_then(|p| budget_left(Path::new(p))).filter(|_| !overrides.contains_key("max_cost_usd")) {
+        if left <= 0.0 {
+            println!("[subagent refused: this session's max_cost_usd is spent; answer this yourself]");
+            return Ok(2);
+        }
+        ov.insert("max_cost_usd".into(), json!(left));
+    }
     let user = commands::user_config(&ov);
     let depth = depth();
     let max = user.u64("subagent_max_depth").unwrap_or(2);
@@ -180,6 +187,13 @@ fn inherit(overrides: &Map<String, Value>, parent: Option<&str>) -> Map<String, 
     ov
 }
 
+/// What is left of the parent session's max_cost_usd (its cost already counts its helpers'); None: no cap.
+fn budget_left(parent: &Path) -> Option<f64> {
+    let cap = read_object(&parent.join("config.json")).ok()?.get("max_cost_usd")?.as_f64()?;
+    let meta = read_object(&parent.join(".state").join("meta.json")).unwrap_or_default();
+    Some(cap - meta.get(Meta::CostUsd.key()).and_then(|v| v.as_f64()).unwrap_or(0.0))
+}
+
 /// Read-only: a sandbox where one can be made (not inside the parent's own sandbox); else ask-mode permissions,
 /// which refuse anything not plainly read-only since nobody can be asked here.
 fn restrict_to_reading(ov: &mut Map<String, Value>, cwd: &Path) {
@@ -288,6 +302,19 @@ fn last_step(dir: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_helper_gets_what_is_left_of_the_parents_budget() {
+        let d = std::env::temp_dir().join(format!("flash-sub-budget-{}", std::process::id()));
+        std::fs::create_dir_all(d.join(".state")).unwrap();
+        assert_eq!(budget_left(&d), None, "no config: no cap");
+        std::fs::write(d.join("config.json"), r#"{"max_cost_usd": 1.0, "max_turns": 5}"#).unwrap();
+        assert_eq!(budget_left(&d), Some(1.0));
+        std::fs::write(d.join(".state").join("meta.json"), r#"{"cost_usd": 0.25}"#).unwrap();
+        assert_eq!(budget_left(&d), Some(0.75));
+        assert_eq!(inherit(&Map::new(), Some(d.to_str().unwrap()))["max_turns"], json!(5), "the turn limit is inherited");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn inherits_the_parents_service_but_flags_win() {

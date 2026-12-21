@@ -3,7 +3,9 @@
 //! Freehand's slash commands.
 
 mod complete;
+mod goal;
 mod mentions;
+mod plan;
 mod settings;
 mod slash;
 mod steps;
@@ -47,8 +49,8 @@ pub struct Repl {
     vim: bool,
     /// Commands typed while a turn ran: they run when it ends.
     later: Vec<String>,
-    /// Finished /subtask runs waiting to be shown: (task, answer).
-    subtasks: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// Finished /subtask runs waiting to be shown: (task, answer, the session that started it).
+    subtasks: Arc<std::sync::Mutex<Vec<(String, String, PathBuf)>>>,
     /// Side questions asked during a turn: where their answers arrive, and how many are still out.
     asides: (std::sync::mpsc::Sender<turn::AsideDone>, std::sync::mpsc::Receiver<turn::AsideDone>),
     asides_pending: usize,
@@ -98,6 +100,8 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
         || std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
     let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![], subtasks: Arc::new(std::sync::Mutex::new(vec![])), last_error: None,
                        asides: std::sync::mpsc::channel(), asides_pending: 0 };
+    // subtask answers that came in while this session was closed (flash --resume, -c)
+    r.take_kept()?;
     if !classic {
         return r.run_tui(resuming, first);
     }
@@ -206,6 +210,14 @@ impl Repl {
                 Err(_) => return None,
             }
         }
+    }
+
+    /// A line of text from the person, in the interface or the classic chat; None when left empty or cancelled.
+    fn ask_line(&mut self, title: &str, help: &str) -> Option<String> {
+        if crate::tui::active() {
+            return crate::tui::prompt(title, help, "", false).filter(|s| !s.trim().is_empty());
+        }
+        self.rl.readline(&format!("{title} ({help}): ")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     }
 
     fn confirm(&mut self, q: &str) -> bool {
@@ -364,10 +376,9 @@ impl Repl {
         if key == 'f' || key == 'b' {
             let snaps = crate::snapshots::Snapshots::open(&self.agent.cfg.workdir(), &self.agent.session.dir)?;
             let entries = snaps.entries();
-            let label: String = text.chars().take(80).collect();
-            let found = entries.iter().rposition(|e| e["label"].as_str().map(|l| label.starts_with(l) || l.starts_with(&label[..label.len().min(40)])).unwrap_or(false));
-            match found {
-                Some(i) => {
+            let before = crate::session::sha_json(&self.agent.items()[..index]);
+            match crate::snapshots::find_for(&entries, &before, &text) {
+                Ok(i) => {
                     let commit = entries[i]["commit"].as_str().unwrap_or("").to_string();
                     let changes = snaps.changes_since(&commit)?;
                     let k = snaps.restore(&commit, &changes)?;
@@ -375,7 +386,7 @@ impl Repl {
                     crate::session::write_json(&self.agent.session.dir.join("snapshots.json"), &Value::Array(kept))?;
                     self.say(&format!("files: {k} restored to how they were before that message"));
                 }
-                None => self.say("files: no snapshot found for that message (snapshots start with flash 0.1 sessions); files unchanged"),
+                Err(why) => self.say(&format!("files: {why}; files unchanged")),
             }
         }
         if key == 'c' || key == 'b' {
@@ -389,28 +400,12 @@ impl Repl {
         Ok(())
     }
 
-    /// /goal: turns until the reply says the goal is met (at most 6 more), or the person stops it.
-    fn goal_turns(&mut self, goal: &str) -> Result<()> {
-        let mut msg = format!("Standing goal: {goal}\n\nWork toward it until it is met, and verify it. When it is met and verified, \
-end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKED and why.");
-        for _ in 0..7 {
-            let reply = self.turn(&msg)?;
-            if reply.contains("GOAL MET") || reply.contains("GOAL BLOCKED") || self.cancel.load(Ordering::SeqCst) || reply.is_empty() {
-                if reply.contains("GOAL MET") {
-                    self.agent.session.remove(Meta::Goal);
-                    let _ = self.agent.session.save_meta();
-                    self.say("goal met ✓");
-                }
-                return Ok(());
-            }
-            msg = format!("[harness] The standing goal is not met yet: {goal}. Continue; end with GOAL MET once it is met and verified.");
-        }
-        self.say("goal: stopped after 7 turns without GOAL MET; /goal again to continue");
-        Ok(())
-    }
-
     /// /subtask: a helper agent in the background; its answer is added to the context when it finishes.
     fn start_subtask(&mut self, task: &str, write: bool) -> Result<()> {
+        // a session with no message yet is not saved: save it, so its answer has a session to come back to
+        if !self.agent.session.transcript_path().exists() {
+            self.agent.save()?;
+        }
         let exe = std::env::current_exe()?;
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("sub");
@@ -422,9 +417,10 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         let child = cmd.spawn()?;
         let done = self.subtasks.clone();
         let t = task.to_string();
+        let origin = self.agent.session.dir.clone();
         std::thread::spawn(move || {
             let out = child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_else(|e| e.to_string());
-            done.lock().unwrap().push((t, out));
+            done.lock().unwrap().push((t, out, origin));
         });
         self.say(&format!("subtask started{}: {} · its row shows below while it works; /tasks lists them",
             if write { " (may edit files)" } else { " (read-only)" }, task.chars().take(60).collect::<String>()));
@@ -448,12 +444,23 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
     }
 
     /// Subtasks that finished since the last look: shown, and added to the model's context.
+    /// One started in another session (the person moved on with /new or /resume) is kept for that session instead,
+    /// and added to its context when it is opened again.
     fn collect_subtasks(&mut self) -> Result<()> {
-        let done: Vec<(String, String)> = std::mem::take(&mut *self.subtasks.lock().unwrap());
-        for (task, out) in done {
-            crate::out!("{}", self.agent.ui.accent(&format!("● subtask done: {}", task.chars().take(70).collect::<String>())));
+        let done: Vec<(String, String, PathBuf)> = std::mem::take(&mut *self.subtasks.lock().unwrap());
+        for (task, out, origin) in done {
+            let short: String = task.chars().take(70).collect();
+            let text = format!("[a background subtask the person started has finished]\nTask: {task}\nResult:\n{}", out.trim_end());
+            if origin != self.agent.session.dir {
+                keep_for_later(&origin, &text)?;
+                let id = origin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                crate::out!("{}", self.agent.ui.accent(&format!("● subtask done: {short} · it belongs to the session “{}”; \
+its answer is added there when you /resume {id}", commands::title(&origin))));
+                continue;
+            }
+            crate::out!("{}", self.agent.ui.accent(&format!("● subtask done: {short}")));
             crate::tui::print_above(&format!("{}\n", out.trim_end()));
-            add_context(&mut self.agent, &format!("[a background subtask the person started has finished]\nTask: {task}\nResult:\n{}", out.trim_end()))?;
+            add_context(&mut self.agent, &text)?;
             self.agent.ingest_subagents();
         }
         if crate::tui::active() {
@@ -674,8 +681,35 @@ end your reply with the line GOAL MET. If it cannot be met, end with GOAL BLOCKE
         self.agent = new;
         self.agent.ui.theme = theme;
         self.agent.ui.show_thinking = think;
+        self.take_kept()
+    }
+
+    /// Subtask answers that finished while this session was not open: into its context now.
+    fn take_kept(&mut self) -> Result<()> {
+        let f = kept_file(&self.agent.session.dir);
+        let Ok(text) = std::fs::read_to_string(&f) else { return Ok(()) };
+        let _ = std::fs::remove_file(&f);
+        for v in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+            if let Some(t) = v["text"].as_str() {
+                add_context(&mut self.agent, t)?;
+                self.say("a subtask started in this session finished while it was closed: its answer is in the context");
+            }
+        }
+        self.agent.ingest_subagents();
         Ok(())
     }
+}
+
+/// Where a session's subtask answers wait while it is not the open one.
+fn kept_file(session: &Path) -> PathBuf {
+    session.join(".state").join("kept-subtasks.jsonl")
+}
+
+fn keep_for_later(session: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(kept_file(session))?;
+    writeln!(f, "{}", json!({"text": text}))?;
+    Ok(())
 }
 
 /// The kinds /context counts, in order, with their colour.

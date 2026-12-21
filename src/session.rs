@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
@@ -26,12 +26,20 @@ pub fn sha(data: &[u8]) -> String {
 /// What tells a file was written again: size, modified and changed times, and which file it is.
 type Stamp = (u64, i64, i64, i64, i64, u64, u64);
 
-/// `path`'s stamp, or None when it cannot be trusted: a file system that keeps whole seconds only could miss a
-/// same-size edit made within the second, so such a file is always read.
+/// `path`'s stamp, or None when it cannot be trusted, so the file is read. File times move in steps (a few
+/// milliseconds on Linux, whole seconds on some file systems): a same-size edit within the step of the last write
+/// would leave the stamp as it was. So a stamp counts only once the last write is more than a step in the past
+/// (as git treats "racily clean" files), and never on a file system that keeps whole seconds.
 fn stamp(path: &Path) -> Option<Stamp> {
     use std::os::unix::fs::MetadataExt;
+    const STEP: Duration = Duration::from_millis(50);
+    let taken = SystemTime::now();
     let m = std::fs::metadata(path).ok()?;
     if m.mtime_nsec() == 0 && m.ctime_nsec() == 0 {
+        return None;
+    }
+    let settled = |t: std::io::Result<SystemTime>| t.ok().and_then(|t| taken.duration_since(t).ok()).is_some_and(|age| age > STEP);
+    if !settled(m.modified()) || !settled(Ok(UNIX_EPOCH + Duration::new(m.ctime() as u64, m.ctime_nsec() as u32))) {
         return None;
     }
     Some((m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.ino(), m.dev()))
@@ -157,6 +165,7 @@ meta_keys! {
     SubagentCostUsd => "subagent_cost_usd",
     Title => "title",
     Goal => "goal",
+    Plan => "plan",
     CompactionUsage => "compaction_usage",
     InboxFileLines => "inbox_file_lines",
     ForkedFrom => "forked_from",
@@ -437,6 +446,10 @@ mod tests {
         std::fs::write(s.transcript_path(), text.replace("\"n\": 4", "\"n\": 5")).unwrap();
         assert!(matches!(s.load_if_edited(&mut items), Loaded::Edited { .. }), "a same-size edit was missed");
         assert_eq!(items[1], json!({"n": 5}));
+        // A file just written has no stamp (it is read); one written a while ago has.
+        assert!(stamp(&s.transcript_path()).is_none());
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(stamp(&s.transcript_path()).is_some(), "a settled file should be trusted by its stamp");
     }
 
     #[test]

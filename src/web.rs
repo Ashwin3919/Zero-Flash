@@ -205,7 +205,6 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, port: u1
             }
             (Method::Post, "/api/stop") => {
                 sh.cancel.store(true, Ordering::SeqCst);
-                crate::tool::kill_running();
                 let _ = req.respond(json_resp(json!({"ok": true})));
             }
             (Method::Get, "/api/settings") => {

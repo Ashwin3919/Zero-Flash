@@ -5,7 +5,7 @@ use flash::agent::{Agent, Status};
 use flash::app::{self, cost_text, Launch};
 use flash::config::flash_home;
 use flash::session::{self, Meta};
-use flash::{acp, commands, keys, mcp, repl, subagent, tool, ui, web};
+use flash::{acp, commands, keys, mcp, repl, subagent, ui, web};
 use serde_json::{json, Map, Value};
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -255,7 +255,6 @@ fn install_ctrlc(cancel: Arc<AtomicBool>) -> Result<()> {
             eprintln!("\nflash: stopped");
             std::process::exit(130); // a second Ctrl+C: leave now
         }
-        tool::kill_running();
         eprintln!("\nflash: interrupting (Ctrl+C again to quit at once)");
     })?;
     Ok(())

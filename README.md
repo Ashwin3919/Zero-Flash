@@ -52,7 +52,8 @@ In a chat, type `/help` for all commands. The ones you will use most:
 | Command | What it does |
 |---|---|
 | `/diff`, `/undo` | see or revert the file changes since your last message |
-| `/plan TASK` | the model investigates read-only and proposes a plan first |
+| `/plan TASK` | the model investigates read-only and proposes a plan first; implement, refine, or start fresh with it |
+| `/goal OBJECTIVE` | it keeps working until the goal is met (`--verify "cargo test"` checks it) |
 | `/subtask TASK` | a helper agent works in the background while you keep chatting |
 | `/model NAME` | switch model |
 | `/permissions auto\|ask\|yolo` | how often flash asks before running commands |

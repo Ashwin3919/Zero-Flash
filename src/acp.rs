@@ -209,10 +209,8 @@ impl Server {
 
     fn cancel(&self, params: &Value) -> Answer {
         if let Some(c) = self.sessions.get(params["sessionId"].as_str().unwrap_or("")) {
+            // this session's command watches its own flag: another session's keeps running
             c.cancel.store(true, Ordering::SeqCst);
-            if c.busy.load(Ordering::SeqCst) {
-                crate::tool::kill_running();
-            }
         }
         Ok(json!({}))
     }

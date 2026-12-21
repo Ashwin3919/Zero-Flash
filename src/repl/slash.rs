@@ -88,8 +88,9 @@ pub const COMMANDS: &[Command] = &[
     cmd("Conversation", "/focus", "hide tool details: your messages and the answers only", focus).args(ON_OFF).pick(pick_focus),
     cmd("Conversation", "/thinking", "show the model's reasoning as it streams, or leave it out", thinking).args(ON_OFF).pick(pick_thinking),
     cmd("Conversation", "/export", "save this session as a web page or as Markdown", export).pick(pick_export),
-    cmd("Conversation", "/plan", "plan first: the model looks around read-only and proposes steps; you approve before it acts", plan),
-    cmd("Conversation", "/goal", "a standing goal: it keeps working until the goal is met", goal).args(&["clear"]).pick(pick_goal),
+    cmd("Conversation", "/plan", "plan first: the model looks around read-only and proposes steps; you carry them out, refine them, or start fresh with them", super::plan::plan).args(&["go", "fresh", "clear"]),
+    cmd("Conversation", "/goal", "a standing goal: it keeps working until the goal is met (--verify CMD checks it)", super::goal::goal)
+        .args(&["status", "pause", "resume", "edit", "clear"]).pick(super::goal::pick_goal),
     // Agents
     cmd("Agents", "/subtask", "a helper agent works on a task in the background; its answer comes back here", subtask).args(&["--write"]),
     cmd("Agents", "/tasks", "helper agents of this session: open one to watch and message it, or stop it (also /agents, /enter)", tasks)
@@ -137,7 +138,7 @@ const PERMISSION_MODES: &[&str] = &["auto", "ask", "yolo"];
 const ON_OFF: &[&str] = &["on", "off"];
 
 /// Picker values that mean "ask for more next" rather than a value to use.
-const ASK_TEXT: &str = "\u{1}text";
+pub(super) const ASK_TEXT: &str = "\u{1}text";
 const ASK_BRANCH: &str = "\u{1}branch";
 const ASK_AUTO: &str = "\u{1}auto";
 
@@ -233,8 +234,8 @@ impl Repl {
             ("/focus", on_off(a.ui.focus).into()),
             ("/vim", on_off(self.vim).into()),
         ];
-        if let Some(g) = a.session.str(Meta::Goal) {
-            v.push(("/goal", g.chars().take(30).collect()));
+        if let Some(g) = super::goal::load(self).filter(|g| g.open()) {
+            v.push(("/goal", format!("{}: {}", g.status, g.objective.chars().take(30).collect::<String>())));
         }
         let point = crate::tui::strip_ansi(&self.compact_point_text());
         v.push(("/compact", format!("auto at {}", point.split(" ·").next().unwrap_or(&point))));
@@ -243,7 +244,7 @@ impl Repl {
     }
 
     /// A choice of one key, in the interface or the classic chat. `y` is also Enter and `n` also Esc.
-    fn choice(&mut self, q: &str, opts: &[(char, &str)]) -> char {
+    pub(super) fn choice(&mut self, q: &str, opts: &[(char, &str)]) -> char {
         let keys: Vec<char> = opts.iter().map(|(k, _)| *k).collect();
         if crate::tui::active() {
             let line = opts.iter().map(|(k, l)| match k {
@@ -259,7 +260,7 @@ impl Repl {
     }
 
     /// Run a turn with commands confined to a read-only sandbox.
-    fn read_only_turn(&mut self, text: &str) -> Result<String> {
+    pub(super) fn read_only_turn(&mut self, text: &str) -> Result<crate::agent::Outcome> {
         self.agent.set_plan_mode(true);
         let r = self.turn(text);
         self.agent.set_plan_mode(false);
@@ -582,70 +583,6 @@ fn export(r: &mut Repl, arg: &str) -> Result<Flow> {
     Ok(Continue)
 }
 
-fn plan(r: &mut Repl, arg: &str) -> Result<Flow> {
-    let task;
-    let arg = if arg.is_empty() && crate::tui::active() {
-        match ask_text("plan what?", "the model looks around read-only and proposes steps; you approve before it acts", "") {
-            Some(t) => {
-                task = t;
-                task.as_str()
-            }
-            None => return Ok(Continue),
-        }
-    } else {
-        arg
-    };
-    if arg.is_empty() {
-        bail!("usage: /plan TASK — the model investigates read-only and proposes a plan before acting");
-    }
-    r.read_only_turn(&format!(
-        "[plan mode] Plan this task before doing it: {arg}\n\nInvestigate as much as you need, \
-but do not change anything: your commands run in a read-only sandbox this turn. Reply with a short numbered plan (the files \
-to change and how to verify), and any question you need answered first."
-    ))?;
-    if r.confirm("Carry out this plan?") {
-        r.turn("Go ahead and carry out the plan above, then verify it as planned.")?;
-    } else {
-        r.say("not carried out; say what to change, or /plan again");
-    }
-    Ok(Continue)
-}
-
-fn goal(r: &mut Repl, arg: &str) -> Result<Flow> {
-    if (arg.is_empty() || arg == ASK_TEXT) && crate::tui::active() {
-        let help = match r.agent.session.str(Meta::Goal) {
-            Some(g) => format!("now: {g}"),
-            None => "it keeps working, turn after turn, until the goal is met (at most 7 turns)".into(),
-        };
-        return match ask_text("standing goal", &help, "") {
-            Some(g) => goal(r, &g),
-            None => Ok(Continue),
-        };
-    }
-    match arg {
-        "" => {
-            let msg = match r.agent.session.str(Meta::Goal) {
-                Some(g) => format!("goal: {g}  (/goal clear removes it)"),
-                None => "no goal; /goal CONDITION sets one".into(),
-            };
-            r.say(&msg);
-        }
-        "clear" | "off" => {
-            r.agent.session.remove(Meta::Goal);
-            r.agent.session.save_meta()?;
-            r.agent.queue_note("[harness] the person cleared the standing goal.");
-            r.say("goal cleared");
-        }
-        g => {
-            r.agent.session.set(Meta::Goal, json!(g));
-            r.agent.session.save_meta()?;
-            r.say(&format!("goal set: {g}"));
-            r.goal_turns(g)?;
-        }
-    }
-    Ok(Continue)
-}
-
 // ---- Agents ---------------------------------------------------------------------------------------------------- //
 
 fn subtask(r: &mut Repl, arg: &str) -> Result<Flow> {
@@ -837,7 +774,12 @@ message and commits. End your reply with the message alone inside one fenced blo
         guidance(arg)
     ));
     r.agent.cfg.set("model", json!(main));
-    let reply = result?;
+    let out = result?;
+    if out.status != crate::agent::Status::Done {
+        r.say(&format!("nothing committed: the turn ended ({}); the changes stay as the model left them", out.status));
+        return Ok(Continue);
+    }
+    let reply = out.summary;
     let Some(mut msg) = code_blocks(&reply).pop().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) else {
         r.say("no commit message in the reply; nothing committed (the changes stay as the model left them)");
         return Ok(Continue);
@@ -1700,14 +1642,6 @@ fn pick_export(r: &Repl) -> Option<Choices> {
     Some(Choices { title: "export this session as".into(), items: vec![
         (format!("{id}.html"), format!("a web page   \x1b[2m{id}.html\x1b[0m")),
         (format!("{id}.md"), format!("Markdown     \x1b[2m{id}.md\x1b[0m")),
-    ], current: None })
-}
-
-fn pick_goal(r: &Repl) -> Option<Choices> {
-    let g = r.agent.session.str(Meta::Goal)?;
-    Some(Choices { title: format!("goal: {}", g.chars().take(60).collect::<String>()), items: vec![
-        (ASK_TEXT.into(), "change it".into()),
-        ("clear".into(), "clear it".into()),
     ], current: None })
 }
 

@@ -97,8 +97,8 @@ chooses, `Esc` cancels. These are `/model`, `/effort`, `/permissions`, `/sandbox
 | `/focus` | show only your messages and the answers (toggle) |
 | `/thinking [on\|off]` | show the model's reasoning as it streams |
 | `/export [FILE]` | save the session as HTML (or Markdown: `/export notes.md`) |
-| `/plan TASK` | investigate read-only and propose a plan; you approve before it acts |
-| `/goal CONDITION` | keep working (up to 7 turns) until the goal is met; `/goal clear` |
+| `/plan TASK` | investigate read-only and propose a plan; then implement, refine, or implement in a fresh session. The plan is kept: `/plan` shows it, `/plan go`, `/plan fresh`, `/plan clear` |
+| `/goal OBJECTIVE` | keep working (up to 7 turns a run) until the goal is met; `--verify CMD` must exit 0 too, `--budget 200k` caps tokens. `/goal status`, `pause`, `resume`, `edit`, `clear` |
 
 **Agents**
 

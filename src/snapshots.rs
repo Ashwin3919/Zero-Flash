@@ -122,6 +122,19 @@ fn windows_home(work: &Path) -> bool {
     work.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "Users") && windows_drive(work)
 }
 
+/// Marks a private index started from the project's, until a snapshot has been made with it.
+const SEEDED: &str = "seeded";
+
+/// Whether a file looks like text, as git decides: no NUL byte in its first 8000 bytes. One without a line end is
+/// left out too: line-ending conversion cannot show in it.
+fn is_text(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = vec![0u8; 8000];
+    let Ok(n) = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) else { return false };
+    let head = &head[..n];
+    head.contains(&b'\n') && !head.contains(&0)
+}
+
 /// A path as a pattern in a git exclude file that matches only itself.
 fn exclude_line(path: &str) -> String {
     let mut s = String::from("/");
@@ -199,12 +212,17 @@ impl Snapshots {
         if !theirs.is_file() || std::fs::copy(&theirs, &ours).is_err() {
             return;
         }
-        if !self.seed_matches() {
+        if self.seed_matches() {
+            let _ = std::fs::write(self.git_dir.join(SEEDED), "");
+        } else {
             let _ = std::fs::remove_file(&ours);
         }
     }
 
-    /// Whether up to 16 small files from the seeded index hash here to the ids it records.
+    /// Whether the seeded index can be trusted here. Every object it names must be reachable through the borrowed
+    /// object store (a sparse or partial clone names some that are not, and no tree could be written), and up to 16
+    /// text files from it must hash here to the ids it records (a Windows clone that converts line endings records
+    /// other bytes than are on disk; only text files show it, so only they are sampled).
     fn seed_matches(&self) -> bool {
         let Ok(listing) = self.git(&["ls-files", "-s", "-z"]) else { return false };
         let entries: Vec<(&str, &str)> = listing
@@ -212,23 +230,29 @@ impl Snapshots {
             .filter_map(|l| l.split_once('\t'))
             .filter_map(|(meta, path)| Some((meta.split(' ').nth(1)?, path)))
             .collect();
-        let step = (entries.len() / 16).max(1);
-        let sample: Vec<(&str, &str)> = entries
-            .iter()
-            .step_by(step)
-            .filter(|(_, p)| !p.contains('\n') && self.work.join(p).metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES))
-            .take(16)
-            .copied()
-            .collect();
+        if entries.is_empty() {
+            return true;
+        }
+        let ids: Vec<&str> = entries.iter().map(|(id, _)| *id).collect();
+        if !self.git_in(&["cat-file", "--batch-check"], &ids.join("\n")).is_ok_and(|o| !o.contains(" missing")) {
+            return false;
+        }
+        let mut sample: Vec<(&str, &str)> = vec![];
+        for &(id, p) in entries.iter().step_by((entries.len() / 256).max(1)) {
+            if sample.len() == 16 {
+                break;
+            }
+            let path = self.work.join(p);
+            if !p.contains('\n') && path.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES) && is_text(&path) {
+                sample.push((id, p));
+            }
+        }
         if sample.is_empty() {
-            return entries.is_empty(); // nothing to check: keep only an empty index
+            return false; // nothing to compare: start from scratch
         }
         let paths: Vec<&str> = sample.iter().map(|(_, p)| *p).collect();
-        let Ok(ids) = self.git_in(&["hash-object", "--stdin-paths"], &paths.join("\n")) else { return false };
-        let same = ids.lines().count() == sample.len() && ids.lines().zip(&sample).all(|(id, (want, _))| id.trim() == *want);
-        // The objects must be reachable here too (through the borrowed object store), or no tree can be written.
-        let wanted: Vec<&str> = sample.iter().map(|(id, _)| *id).collect();
-        same && self.git_in(&["cat-file", "--batch-check"], &wanted.join("\n")).is_ok_and(|o| !o.contains(" missing"))
+        let Ok(hashed) = self.git_in(&["hash-object", "--stdin-paths"], &paths.join("\n")) else { return false };
+        hashed.lines().count() == sample.len() && hashed.lines().zip(&sample).all(|(id, (want, _))| id.trim() == *want)
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -251,15 +275,21 @@ impl Snapshots {
         self.git_in(args, "")
     }
 
-    /// `git` with `input` on its standard input.
+    /// `git` with `input` on its standard input, written from another thread: a long input to a command that answers
+    /// as it reads (cat-file) would otherwise fill both pipes and stall.
     fn git_in(&self, args: &[&str], input: &str) -> Result<String> {
         use std::io::Write;
         let mut child = self.command(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped()).spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(input.as_bytes());
-        }
-        let out = child.wait_with_output()?;
+        let stdin = child.stdin.take();
+        let out = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                if let Some(mut w) = stdin {
+                    let _ = w.write_all(input.as_bytes());
+                }
+            });
+            child.wait_with_output()
+        })?;
         if !out.status.success() {
             bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -327,11 +357,31 @@ impl Snapshots {
 
     /// Commit the files as they are, before a message `label` is worked on.
     pub fn checkpoint(&self, label: &str) -> Result<String> {
-        let tree = self.tree_now()?;
+        self.checkpoint_for(label, "")
+    }
+
+    /// A checkpoint that also records `before`, a fingerprint of the conversation just before the message, so
+    /// /rewind finds it even when the same words were sent twice (see `find_for`).
+    pub fn checkpoint_for(&self, label: &str, before: &str) -> Result<String> {
+        let seeded = self.git_dir.join(SEEDED);
+        let tree = match self.tree_now() {
+            // A seeded index the checks let through but git cannot use: drop it and read every file instead.
+            Err(_) if seeded.exists() => {
+                let _ = std::fs::remove_file(self.git_dir.join("index"));
+                let _ = std::fs::remove_file(&seeded);
+                self.tree_now()?
+            }
+            other => other?,
+        };
+        let _ = std::fs::remove_file(&seeded); // it worked: from now on the index is our own
         let commit = self.git(&["commit-tree", &tree, "-m", label])?.trim().to_string();
         self.git(&["update-ref", &format!("refs/flash/{}", &commit[..12]), &commit])?; // keep it from gc
         let mut e = self.entries();
-        e.push(json!({"commit": commit, "label": label.chars().take(80).collect::<String>(), "ts": crate::session::now()}));
+        let mut entry = json!({"commit": commit, "label": label.chars().take(80).collect::<String>(), "ts": crate::session::now()});
+        if !before.is_empty() {
+            entry["before"] = json!(before);
+        }
+        e.push(entry);
         self.save(&e)?;
         Ok(commit)
     }
@@ -373,6 +423,48 @@ impl Snapshots {
         let mut e = self.entries();
         e.pop();
         self.save(&e)
+    }
+}
+
+/// The snapshot taken before a message: the one whose `before` fingerprint is the conversation up to that message.
+/// When none has it (an older session, or the conversation was compacted or edited since), a snapshot whose label
+/// is the message's start, only if exactly one has it: the same words sent twice give no answer rather than the
+/// wrong files. The error says why nothing was found.
+pub fn find_for(entries: &[Value], before: &str, message: &str) -> std::result::Result<usize, &'static str> {
+    if let Some(i) = entries.iter().rposition(|e| e["before"].as_str() == Some(before)) {
+        return Ok(i);
+    }
+    let label: String = message.chars().take(80).collect();
+    let start: String = label.chars().take(40).collect();
+    let same: Vec<usize> = (0..entries.len())
+        .filter(|&i| entries[i]["label"].as_str().is_some_and(|l| !l.is_empty() && (label.starts_with(l) || l.starts_with(&start))))
+        .collect();
+    match same.as_slice() {
+        [i] => Ok(*i),
+        [] => Err("no snapshot found for that message"),
+        _ => Err("more than one snapshot has that message's words, and the conversation changed since, so which one is not known"),
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::find_for;
+    use serde_json::json;
+
+    #[test]
+    fn the_same_words_twice_find_their_own_snapshot() {
+        let entries = vec![
+            json!({"commit": "c1", "label": "repeat", "before": "k0"}),
+            json!({"commit": "c2", "label": "repeat", "before": "k1"}),
+        ];
+        assert_eq!(find_for(&entries, "k0", "repeat"), Ok(0), "the first message, not the last with those words");
+        assert_eq!(find_for(&entries, "k1", "repeat"), Ok(1));
+        // the conversation changed (compaction): the words alone are ambiguous, so nothing is restored
+        assert!(find_for(&entries, "other", "repeat").is_err());
+        // an older session without fingerprints: a label found once is used
+        let old = vec![json!({"commit": "c1", "label": "make a file"}), json!({"commit": "c2", "label": "edit it"})];
+        assert_eq!(find_for(&old, "x", "edit it"), Ok(1));
+        assert_eq!(find_for(&old, "x", "ünïcödé ".repeat(10).as_str()), Err("no snapshot found for that message"));
     }
 }
 
@@ -489,6 +581,52 @@ mod tests {
         let c = s.checkpoint("first").unwrap();
         let stored = s.git(&["cat-file", "blob", &format!("{c}:a.txt")]).unwrap();
         assert_eq!(stored.as_bytes(), crlf);
+    }
+
+    #[test]
+    fn line_ending_check_looks_past_binary_files() {
+        // Old sampling (every other entry, 16 of them) saw only these binaries and kept the seed.
+        let bin: Vec<(String, Vec<u8>)> = (0..40).map(|i| (format!("bin{i:02}"), vec![0u8, 1, 2, i as u8, b'\n'])).collect();
+        let mut files: Vec<(&str, &[u8])> = bin.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        let crlf: &[u8] = b"one\r\ntwo\r\n";
+        files.push(("z.txt", crlf));
+        let (base, work) = project("bin", &files, &[("core.autocrlf", "true")]);
+        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        assert!(!s.git_dir.join("index").exists(), "a seed that stores other line endings was kept");
+        let c = s.checkpoint("first").unwrap();
+        assert_eq!(s.git(&["cat-file", "blob", &format!("{c}:z.txt")]).unwrap().as_bytes(), crlf);
+    }
+
+    /// An object id whose object is stored nowhere.
+    fn missing_id(s: &Snapshots) -> String {
+        s.git_in(&["hash-object", "--stdin"], "stored nowhere").unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn a_seed_naming_objects_not_here_is_dropped() {
+        // As a sparse or partial clone: the index names a file whose object is not stored locally.
+        let (base, work) = project("sparse", &[("a.txt", b"one\n")], &[]);
+        let probe = Snapshots::open_as(&work, &base.join("probe"), false).unwrap();
+        let ghost = missing_id(&probe);
+        let o = Command::new("git").arg("-C").arg(&work).args(["update-index", "--add", "--cacheinfo", &format!("100644,{ghost},ghost.txt")])
+            .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE").output().unwrap();
+        assert!(o.status.success());
+        let _ = std::fs::remove_dir_all(&probe.git_dir);
+        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        assert!(!s.git_dir.join("index").exists(), "a seed naming a missing object was kept");
+        s.checkpoint("first").unwrap();
+    }
+
+    #[test]
+    fn a_seed_git_cannot_use_is_dropped_and_the_snapshot_still_made() {
+        let (base, work) = project("heal", &[("a.txt", b"one\n")], &[]);
+        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        assert!(s.git_dir.join(SEEDED).exists());
+        let ghost = missing_id(&s);
+        s.git(&["update-index", "--add", "--cacheinfo", &format!("100644,{ghost},ghost.txt")]).unwrap();
+        let c = s.checkpoint("first").unwrap();
+        assert!(!s.git_dir.join(SEEDED).exists());
+        assert_eq!(s.git(&["ls-tree", "-r", "--name-only", &c]).unwrap().trim(), "a.txt");
     }
 
     #[test]
