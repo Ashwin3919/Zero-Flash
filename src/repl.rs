@@ -5,6 +5,7 @@
 mod complete;
 mod goal;
 mod mentions;
+mod plan;
 mod settings;
 mod slash;
 mod steps;
@@ -208,6 +209,14 @@ impl Repl {
                 Err(_) => return None,
             }
         }
+    }
+
+    /// A line of text from the person, in the interface or the classic chat; None when left empty or cancelled.
+    fn ask_line(&mut self, title: &str, help: &str) -> Option<String> {
+        if crate::tui::active() {
+            return crate::tui::prompt(title, help, "", false).filter(|s| !s.trim().is_empty());
+        }
+        self.rl.readline(&format!("{title} ({help}): ")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     }
 
     fn confirm(&mut self, q: &str) -> bool {

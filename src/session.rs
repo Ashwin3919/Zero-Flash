@@ -165,6 +165,7 @@ meta_keys! {
     SubagentCostUsd => "subagent_cost_usd",
     Title => "title",
     Goal => "goal",
+    Plan => "plan",
     CompactionUsage => "compaction_usage",
     InboxFileLines => "inbox_file_lines",
     ForkedFrom => "forked_from",

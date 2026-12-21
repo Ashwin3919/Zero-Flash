@@ -88,7 +88,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("Conversation", "/focus", "hide tool details: your messages and the answers only", focus).args(ON_OFF).pick(pick_focus),
     cmd("Conversation", "/thinking", "show the model's reasoning as it streams, or leave it out", thinking).args(ON_OFF).pick(pick_thinking),
     cmd("Conversation", "/export", "save this session as a web page or as Markdown", export).pick(pick_export),
-    cmd("Conversation", "/plan", "plan first: the model looks around read-only and proposes steps; you approve before it acts", plan),
+    cmd("Conversation", "/plan", "plan first: the model looks around read-only and proposes steps; you carry them out, refine them, or start fresh with them", super::plan::plan).args(&["go", "fresh", "clear"]),
     cmd("Conversation", "/goal", "a standing goal: it keeps working until the goal is met", goal).args(&["clear"]).pick(pick_goal),
     // Agents
     cmd("Agents", "/subtask", "a helper agent works on a task in the background; its answer comes back here", subtask).args(&["--write"]),
@@ -243,7 +243,7 @@ impl Repl {
     }
 
     /// A choice of one key, in the interface or the classic chat. `y` is also Enter and `n` also Esc.
-    fn choice(&mut self, q: &str, opts: &[(char, &str)]) -> char {
+    pub(super) fn choice(&mut self, q: &str, opts: &[(char, &str)]) -> char {
         let keys: Vec<char> = opts.iter().map(|(k, _)| *k).collect();
         if crate::tui::active() {
             let line = opts.iter().map(|(k, l)| match k {
@@ -259,7 +259,7 @@ impl Repl {
     }
 
     /// Run a turn with commands confined to a read-only sandbox.
-    fn read_only_turn(&mut self, text: &str) -> Result<crate::agent::Outcome> {
+    pub(super) fn read_only_turn(&mut self, text: &str) -> Result<crate::agent::Outcome> {
         self.agent.set_plan_mode(true);
         let r = self.turn(text);
         self.agent.set_plan_mode(false);
@@ -579,39 +579,6 @@ fn export(r: &mut Repl, arg: &str) -> Result<Flow> {
     r.agent.save()?;
     commands::export(&r.agent.session.dir, &out)?;
     r.say(&format!("saved {}", out.display()));
-    Ok(Continue)
-}
-
-fn plan(r: &mut Repl, arg: &str) -> Result<Flow> {
-    let task;
-    let arg = if arg.is_empty() && crate::tui::active() {
-        match ask_text("plan what?", "the model looks around read-only and proposes steps; you approve before it acts", "") {
-            Some(t) => {
-                task = t;
-                task.as_str()
-            }
-            None => return Ok(Continue),
-        }
-    } else {
-        arg
-    };
-    if arg.is_empty() {
-        bail!("usage: /plan TASK — the model investigates read-only and proposes a plan before acting");
-    }
-    let out = r.read_only_turn(&format!(
-        "[plan mode] Plan this task before doing it: {arg}\n\nInvestigate as much as you need, \
-but do not change anything: your commands run in a read-only sandbox this turn. Reply with a short numbered plan (the files \
-to change and how to verify), and any question you need answered first."
-    ))?;
-    if out.status != crate::agent::Status::Done || out.summary.trim().is_empty() {
-        r.say(&format!("no plan to carry out (the turn ended: {}); /plan again when it can run", out.status));
-        return Ok(Continue);
-    }
-    if r.confirm("Carry out this plan?") {
-        r.turn("Go ahead and carry out the plan above, then verify it as planned.")?;
-    } else {
-        r.say("not carried out; say what to change, or /plan again");
-    }
     Ok(Continue)
 }
 
