@@ -7,6 +7,7 @@ pub mod chat;
 use crate::config::Config;
 use serde_json::Value;
 use std::io::BufRead;
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -148,12 +149,17 @@ pub fn api_base(cfg: &Config, p: &dyn Provider) -> String {
 
 // ---- HTTP + SSE ------------------------------------------------------------------------------------------------ //
 
-pub fn post_stream(
+pub(super) fn post_stream(
     cfg: &Config,
     url: &str,
     headers: &[(&str, String)],
     body: &Value,
-) -> Result<Box<dyn BufRead + Send>, SendError> {
+    cancel: &AtomicBool,
+    mut f: impl FnMut(Option<&str>, &str) -> Result<bool, SendError>,
+) -> Result<(), SendError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(SendError::Cancelled);
+    }
     let idle = cfg.u64("stream_idle_timeout_ms").unwrap_or(300_000);
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(30))
@@ -164,44 +170,49 @@ pub fn post_stream(
     for (k, v) in headers {
         r = r.set(k, v);
     }
-    match r.send_string(&body.to_string()) {
-        Ok(resp) => Ok(Box::new(std::io::BufReader::new(resp.into_reader()))),
-        Err(ureq::Error::Status(status, resp)) => {
-            let retry_after = resp.header("retry-after").and_then(|s| s.trim().parse::<f64>().ok());
-            let body = resp.into_string().unwrap_or_default();
-            Err(SendError::Http { status, body, retry_after })
+    // ureq blocks on both headers and body. Keep the reader independent so stopping a turn
+    // never waits for a silent server. Dropping the receiver stops delivery, including on retry.
+    let body = body.to_string();
+    let (tx, rx) = sync_channel(16);
+    std::thread::spawn(move || {
+        let response = match r.send_string(&body) {
+            Ok(resp) => resp,
+            Err(ureq::Error::Status(status, resp)) => {
+                let retry_after = resp.header("retry-after").and_then(|s| s.trim().parse::<f64>().ok());
+                let body = resp.into_string().unwrap_or_default();
+                let _ = tx.send(Err(SendError::Http { status, body, retry_after }));
+                return;
+            }
+            Err(ureq::Error::Transport(t)) => {
+                let _ = tx.send(Err(SendError::Network(t.to_string())));
+                return;
+            }
+        };
+        let reader = std::io::BufReader::new(response.into_reader());
+        for line in reader.split(b'\n') {
+            let line = line.map_err(|e| SendError::Interrupted(format!("the stream broke: {e}")));
+            let failed = line.is_err();
+            if tx.send(line).is_err() || failed {
+                break;
+            }
         }
-        Err(ureq::Error::Transport(t)) => Err(SendError::Network(t.to_string())),
-    }
-}
-
-/// Feed (event, data) pairs of a server-sent-event stream to `f` until it returns false or the stream ends.
-pub fn read_sse(
-    mut r: Box<dyn BufRead + Send>,
-    cancel: &AtomicBool,
-    mut f: impl FnMut(Option<&str>, &str) -> Result<bool, SendError>,
-) -> Result<(), SendError> {
+    });
     let mut event: Option<String> = None;
     let mut data: Vec<String> = Vec::new();
-    let mut buf = Vec::new();
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err(SendError::Cancelled);
         }
-        buf.clear();
-        let n = r.read_until(b'\n', &mut buf).map_err(|e| {
-            if cancel.load(Ordering::SeqCst) {
-                SendError::Cancelled
-            } else {
-                SendError::Interrupted(format!("the stream broke: {e}"))
+        let buf = match rx.recv_timeout(Duration::from_millis(40)) {
+            Ok(line) => line?,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                if !data.is_empty() {
+                    f(event.as_deref(), &data.join("\n"))?;
+                }
+                return Ok(());
             }
-        })?;
-        if n == 0 {
-            if !data.is_empty() {
-                f(event.as_deref(), &data.join("\n"))?;
-            }
-            return Ok(());
-        }
+        };
         let line = String::from_utf8_lossy(&buf);
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {

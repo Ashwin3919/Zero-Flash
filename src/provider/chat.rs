@@ -1,7 +1,7 @@
 //! OpenAI-compatible Chat Completions (OpenRouter, DeepSeek, Kimi, Qwen, vLLM, Ollama, gateways, ...). The
 //! transcript is the `messages` list without the system message, which comes from prompt.md.
 
-use super::{post_stream, read_sse, Call, Provider, Reply, Request, SendError, Usage};
+use super::{post_stream, Call, Provider, Reply, Request, SendError, Usage};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -377,19 +377,18 @@ impl Provider for Chat {
         }
         let url = format!("{}/chat/completions", api_base.trim_end_matches('/'));
         let mut body = self.body(req, &api_base);
-        let stream = match post_stream(req.cfg, &url, &headers, &body) {
+        let mut reply = Assembly::default();
+        let on_text = &mut req.on_text;
+        let mut send = |body: &Value| post_stream(req.cfg, &url, &headers, body, req.cancel, |_ev, data| reply.chunk(data, on_text));
+        let result = match send(&body) {
             Err(SendError::Http { status: 400, body: b, .. }) if b.contains("stream_options") => {
                 body.as_object_mut().unwrap().remove("stream_options");
-                post_stream(req.cfg, &url, &headers, &body)
+                send(&body)
             }
             other => other,
         };
         req.sent = Some(body); // for the trace: moved, not copied
-        let stream = stream?;
-
-        let mut reply = Assembly::default();
-        let on_text = &mut req.on_text;
-        read_sse(stream, req.cancel, |_ev, data| reply.chunk(data, on_text))?;
+        result?;
         reply.finish()
     }
 }
