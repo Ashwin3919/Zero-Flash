@@ -91,7 +91,7 @@ impl Goal {
             s += &format!(" of {}", crate::meter::commas(b));
         }
         if let Some(v) = &self.verify {
-            s += &format!(" · checked with `{v}`");
+            s += &format!(" · verification command `{v}`");
         }
         if !self.last.is_empty() {
             s += &format!("\n  progress: {}", self.last.chars().take(200).collect::<String>());
@@ -142,9 +142,24 @@ fn parse_flags(arg: &str) -> Result<(String, Option<String>, Option<u64>)> {
     let mut rest = arg.trim().to_string();
     let (mut verify, mut budget) = (None, None);
     loop {
-        let at = |flag: &str| rest.rfind(flag).filter(|&i| i == 0 || rest[..i].ends_with(' '));
-        // the last flag first: its value runs to the end
-        let (b, v) = (at("--budget "), at("--verify "));
+        // A flag inside a quoted verifier belongs to the command. Ignore apostrophes in words like "don't".
+        let (mut b, mut v, mut quote, mut escaped) = (None, None, None, false);
+        for (i, c) in rest.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' && quote != Some('\'') {
+                escaped = true;
+            } else if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() && (i == 0 || rest[..i].ends_with(char::is_whitespace)) {
+                match c {
+                    '"' | '\'' => quote = Some(c),
+                    '-' if rest[i..].starts_with("--budget ") => b = Some(i),
+                    '-' if rest[i..].starts_with("--verify ") => v = Some(i),
+                    _ => {}
+                }
+            }
+        }
         if let Some(i) = b.filter(|&b| v.is_none_or(|v| b > v)) {
             let v = unquote(rest[i + 9..].trim()).to_lowercase();
             let (num, mul) = match v.strip_suffix('k') {
@@ -264,7 +279,10 @@ fn run(r: &mut Repl, mut g: Goal, resuming: bool) -> Result<()> {
         r.agent.set_token_limit(g.budget.map(|b| before + b.saturating_sub(g.tokens_used)));
         let out = r.turn(&msg);
         r.agent.set_token_limit(None);
-        let out = out?;
+        let out = match out {
+            Ok(out) => out,
+            Err(e) => return pause(r, g, &e.to_string()),
+        };
         let m = &r.agent.session;
         g.turns += 1;
         g.tokens_used += (m.n(Meta::InputTokens) + m.n(Meta::OutputTokens)).saturating_sub(before);
@@ -281,8 +299,9 @@ fn run(r: &mut Repl, mut g: Goal, resuming: bool) -> Result<()> {
             GoalVerdict::Met => match g.verify.clone() {
                 None => return met(r, g),
                 Some(cmd) => match check(r, &cmd) {
-                    Ok(()) => return met(r, g),
-                    Err(failure) => {
+                    Check::Passed => return met(r, g),
+                    Check::Stopped => return pause(r, g, "you stopped the check"),
+                    Check::Failed(failure) => {
                         if last_failure.as_deref() == Some(failure.as_str()) {
                             return block(r, g, &format!("`{cmd}` failed the same way twice after GOAL MET"));
                         }
@@ -312,7 +331,8 @@ The goal is not met yet: {}. Fix it, verify, and end with GOAL MET once the chec
 fn met(r: &mut Repl, mut g: Goal) -> Result<()> {
     g.status = "met".into();
     store(r, &g)?;
-    r.say(&format!("goal met ✓ ({} turns)", g.turns));
+    let verdict = if g.verify.is_some() { "goal met ✓" } else { "model reports goal met (no verification command)" };
+    r.say(&format!("{verdict} · {} turns", g.turns));
     Ok(())
 }
 
@@ -332,35 +352,40 @@ fn pause(r: &mut Repl, mut g: Goal, why: &str) -> Result<()> {
     Ok(())
 }
 
-/// Run the goal's check command in the work folder (the person's own command, like `!command`): Ok when it exits 0,
-/// else the end of its output.
-fn check(r: &mut Repl, cmd: &str) -> std::result::Result<(), String> {
+enum Check { Passed, Stopped, Failed(String) }
+
+/// Only an actual failure should trigger another attempt. A stop always pauses the goal.
+fn check(r: &mut Repl, cmd: &str) -> Check {
     r.say(&format!("checking the goal: {cmd}"));
     let cfg = &r.agent.cfg;
     let workdir = cfg.workdir();
     let sandbox = crate::sandbox::Sandbox::from_config(cfg, &workdir, &r.agent.session.dir, false);
     let outfile = r.agent.session.out_dir.join("goal-check.txt");
+    let session_dir = r.agent.session.dir.clone();
+    let cancel = r.cancel.clone();
     let run = crate::tool::BashRun { default_timeout: cfg.u64("goal_check_timeout_s").unwrap_or(600), workdir: &workdir,
-        outfile: &outfile, session_dir: &r.agent.session.dir, max_chars: 4000, cancel: &r.cancel, sandbox: &sandbox };
-    let res = crate::tool::run_bash(&json!({"command": cmd}), &run);
-    r.cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+        outfile: &outfile, session_dir: &session_dir, max_chars: 4000, cancel: &cancel, sandbox: &sandbox };
+    let res = r.verify(&run, cmd);
+    if cancel.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Check::Stopped;
+    }
     match res {
         Ok(o) if o.exit_code == 0 && !o.killed => {
             r.say("check passed ✓");
-            Ok(())
+            Check::Passed
         }
         Ok(o) => {
             r.say(&format!("check failed (exit {})", o.exit_code));
-            Err(o.text)
+            Check::Failed(format!("exit {}\n{}", o.exit_code, o.output_without_timing()))
         }
         Err(e) => {
             let why = match e {
                 crate::tool::BashError::Usage(m) => m,
-                crate::tool::BashError::Cancelled => "stopped".into(),
+                crate::tool::BashError::Cancelled => return Check::Stopped,
                 crate::tool::BashError::Io(e) => e.to_string(),
             };
             r.say(&format!("the check could not run: {why}"));
-            Err(why)
+            Check::Failed(why)
         }
     }
 }
@@ -411,6 +436,8 @@ mod tests {
         assert_eq!(parse_args("demo --verify 'make check' --budget '20k'").unwrap(), ("demo".into(), Some("make check".into()), Some(20_000)));
         assert_eq!(parse_args(r#"demo --verify grep -q "a b" f"#).unwrap().1.as_deref(), Some(r#"grep -q "a b" f"#), "inner quotes stay");
         assert_eq!(parse_args(r#"demo --verify "a" || "b""#).unwrap().1.as_deref(), Some(r#""a" || "b""#), "not one quoted word");
+        assert_eq!(parse_args(r#"don't stop --verify "echo --budget 4" --budget 5k"#).unwrap(),
+                   ("don't stop".into(), Some("echo --budget 4".into()), Some(5000)));
         assert!(parse_args("x --budget lots").is_err());
         assert_eq!(parse_flags("--budget 20k").unwrap(), (String::new(), None, Some(20_000)), "/goal edit --budget 20k");
         // an older session kept the objective as text

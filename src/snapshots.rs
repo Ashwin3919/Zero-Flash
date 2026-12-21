@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const LEFT_OUT: &str = "node_modules/\n.venv/\nvenv/\n__pycache__/\n*.pyc\n.mypy_cache/\n.pytest_cache/\n.ruff_cache/\n.tox/\n.DS_Store\ntarget/\n";
@@ -149,6 +150,10 @@ fn exclude_line(path: &str) -> String {
 }
 
 pub struct Snapshots {
+    // Held from the checkpoint through the final diff. A Git index lock alone cannot
+    // prevent another session's edits from appearing in this turn's result.
+    // None when opened only to look (/diff).
+    lock: Option<std::fs::File>,
     git_dir: PathBuf,
     work: PathBuf,
     list: PathBuf, // <session>/snapshots.json
@@ -161,22 +166,90 @@ pub struct Change {
     pub path: String,
 }
 
+/// Shown while a turn waits for another Flash turn in the same folder.
+pub const WAITING: &str = "waiting for the other flash in this folder to finish its turn… (Esc stops)";
+/// The error when the person stops that wait.
+pub const STOPPED_WAITING: &str = "stopped while waiting for the other flash in this folder; the message was not sent";
+pub const BUSY: &str = "another flash is running a turn in this folder; try again when it finishes";
+
+/// How to take the folder's turn lock.
+enum Take<'a> {
+    /// Fail at once if it is taken.
+    Now,
+    /// Wait for it; the flag stops the wait, the function says it is waiting.
+    Wait(&'a AtomicBool, &'a dyn Fn()),
+}
+
+impl Drop for Snapshots {
+    fn drop(&mut self) {
+        // Another thread may be spawning a process that briefly inherits the file.
+        // Release ownership now so the next turn can start immediately.
+        if let Some(lock) = &self.lock {
+            let _ = lock.unlock();
+        }
+    }
+}
+
 impl Snapshots {
-    pub fn open(work: &Path, session_dir: &Path) -> Result<Snapshots> {
+    /// Open for a turn or an undo: waits while another Flash turn holds this folder. `waiting` is called once
+    /// when it starts to wait; `cancel` (Esc) stops the wait.
+    pub fn open(work: &Path, session_dir: &Path, cancel: &AtomicBool, waiting: &dyn Fn()) -> Result<Snapshots> {
         if let Some(why) = off_here(work) {
             bail!("snapshots are off here: {why}");
         }
-        Self::open_as(work, session_dir, windows_drive(work))
+        Self::open_with(work, session_dir, windows_drive(work), &flash_home(), Take::Wait(cancel, waiting))
     }
 
+    /// Open outside a turn (/undo, /rewind, /diff, and a flash run by a flash command in the same folder): fails at
+    /// once while another Flash turn holds this folder, since nothing watches Esc there. /diff needs the lock too:
+    /// it stages the folder into the shared snapshot index.
+    pub fn open_now(work: &Path, session_dir: &Path) -> Result<Snapshots> {
+        if let Some(why) = off_here(work) {
+            bail!("snapshots are off here: {why}");
+        }
+        Self::open_with(work, session_dir, windows_drive(work), &flash_home(), Take::Now)
+    }
+
+
     /// `open`, told whether the folder is a slow (Windows) drive.
-    fn open_as(work: &Path, session_dir: &Path, slow: bool) -> Result<Snapshots> {
+    #[cfg(test)]
+    fn open_as(work: &Path, session_dir: &Path, slow: bool, home: &Path) -> Result<Snapshots> {
+        Self::open_with(work, session_dir, slow, home, Take::Now)
+    }
+
+    fn open_with(work: &Path, session_dir: &Path, slow: bool, home: &Path, take: Take) -> Result<Snapshots> {
         let work = std::fs::canonicalize(work)?;
         let key = &crate::session::sha(work.display().to_string().as_bytes())[..16];
-        let git_dir = flash_home().join("snapshots").join(key);
-        let s = Snapshots { git_dir, work, list: session_dir.join("snapshots.json"), slow };
+        let git_dir = home.join("snapshots").join(key);
+        std::fs::create_dir_all(&git_dir)?;
+        let lock = match take {
+            Take::Now | Take::Wait(..) => {
+                let lock = std::fs::OpenOptions::new().create(true).append(true).open(git_dir.join("turn.lock"))?;
+                let mut told = false;
+                loop {
+                    match lock.try_lock() {
+                        Ok(()) => break,
+                        Err(std::fs::TryLockError::WouldBlock) => match &take {
+                            Take::Wait(cancel, waiting) => {
+                                if cancel.load(Ordering::SeqCst) {
+                                    bail!("{STOPPED_WAITING}");
+                                }
+                                if !told {
+                                    waiting();
+                                    told = true;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            }
+                            _ => bail!("{BUSY}"),
+                        },
+                        Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+                    }
+                }
+                Some(lock)
+            }
+        };
+        let s = Snapshots { lock, git_dir, work, list: session_dir.join("snapshots.json"), slow };
         if !s.git_dir.join("HEAD").exists() {
-            std::fs::create_dir_all(&s.git_dir)?;
             let init = Command::new("git").args(["init", "-q", "--bare"]).arg(&s.git_dir).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").output()?;
             if !init.status.success() {
                 bail!("git init: {}", String::from_utf8_lossy(&init.stderr).trim());
@@ -477,11 +550,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let work = base.join("work");
         std::fs::create_dir_all(&work).unwrap();
-        std::env::set_var("FLASH_HOME", base.join("home"));
         std::fs::write(work.join("a.txt"), "one").unwrap();
         std::fs::write(work.join("gone.txt"), "keep me").unwrap();
-        let s = Snapshots::open(&work, &base).unwrap();
+        let s = Snapshots::open_as(&work, &base, false, &base.join("home")).unwrap();
         let c = s.checkpoint("edit a").unwrap();
+        assert!(Snapshots::open_as(&work.join("."), &base.join("other"), false, &base.join("home")).is_err());
+        // a turn waits; Esc ends the wait, after saying once that it waits
+        let (stop, said) = (AtomicBool::new(false), std::cell::Cell::new(0));
+        let waiting = || {
+            said.set(said.get() + 1);
+            stop.store(true, Ordering::SeqCst);
+        };
+        let e = Snapshots::open_with(&work, &base.join("other"), false, &base.join("home"), Take::Wait(&stop, &waiting)).err().unwrap();
+        assert_eq!((e.to_string().as_str(), said.get()), (STOPPED_WAITING, 1));
+        drop(s);
+        let s = Snapshots::open_as(&work, &base, false, &base.join("home")).unwrap();
         std::fs::write(work.join("a.txt"), "two").unwrap();
         std::fs::write(work.join("new.txt"), "added").unwrap();
         std::fs::remove_file(work.join("gone.txt")).unwrap();
@@ -517,10 +600,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let work = base.join("work");
         std::fs::create_dir_all(&work).unwrap();
-        std::env::set_var("FLASH_HOME", base.join("home"));
         std::fs::write(work.join("small.txt"), "small").unwrap();
         std::fs::write(work.join("big [1] *.bin"), vec![7u8; (MAX_FILE_BYTES + 1) as usize]).unwrap();
-        let s = Snapshots::open(&work, &base).unwrap();
+        let s = Snapshots::open_as(&work, &base, false, &base.join("home")).unwrap();
         s.checkpoint("first").unwrap();
         let blob = |f: &str| s.git(&["hash-object", "--", f]).unwrap().trim().to_string();
         let stored = |id: &str| s.git(&["cat-file", "-e", id]).is_ok();
@@ -540,7 +622,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let work = base.join("work");
         std::fs::create_dir_all(&work).unwrap();
-        std::env::set_var("FLASH_HOME", base.join("home"));
         let git = |args: &[&str]| {
             let o = Command::new("git").arg("-C").arg(&work).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
                 .args(args).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE").output().unwrap();
@@ -561,7 +642,7 @@ mod tests {
     #[test]
     fn a_slow_drive_starts_from_the_projects_index() {
         let (base, work) = project("seed", &[("a.txt", b"one\n"), ("b.txt", b"two\n")], &[]);
-        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        let s = Snapshots::open_as(&work, &base, true, &base.join("home")).unwrap();
         assert!(s.git_dir.join("index").exists(), "the project's index was not used");
         let c = s.checkpoint("first").unwrap();
         std::fs::write(work.join("a.txt"), "changed\n").unwrap();
@@ -576,7 +657,7 @@ mod tests {
         // The project stores LF for a CRLF file (as a Windows clone does); a snapshot must keep the bytes on disk.
         let crlf: &[u8] = b"one\r\ntwo\r\n";
         let (base, work) = project("crlf", &[("a.txt", crlf)], &[("core.autocrlf", "true")]);
-        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        let s = Snapshots::open_as(&work, &base, true, &base.join("home")).unwrap();
         assert!(!s.git_dir.join("index").exists(), "a seed that hashes differently was kept");
         let c = s.checkpoint("first").unwrap();
         let stored = s.git(&["cat-file", "blob", &format!("{c}:a.txt")]).unwrap();
@@ -591,7 +672,7 @@ mod tests {
         let crlf: &[u8] = b"one\r\ntwo\r\n";
         files.push(("z.txt", crlf));
         let (base, work) = project("bin", &files, &[("core.autocrlf", "true")]);
-        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        let s = Snapshots::open_as(&work, &base, true, &base.join("home")).unwrap();
         assert!(!s.git_dir.join("index").exists(), "a seed that stores other line endings was kept");
         let c = s.checkpoint("first").unwrap();
         assert_eq!(s.git(&["cat-file", "blob", &format!("{c}:z.txt")]).unwrap().as_bytes(), crlf);
@@ -606,13 +687,15 @@ mod tests {
     fn a_seed_naming_objects_not_here_is_dropped() {
         // As a sparse or partial clone: the index names a file whose object is not stored locally.
         let (base, work) = project("sparse", &[("a.txt", b"one\n")], &[]);
-        let probe = Snapshots::open_as(&work, &base.join("probe"), false).unwrap();
+        let probe = Snapshots::open_as(&work, &base.join("probe"), false, &base.join("home")).unwrap();
         let ghost = missing_id(&probe);
         let o = Command::new("git").arg("-C").arg(&work).args(["update-index", "--add", "--cacheinfo", &format!("100644,{ghost},ghost.txt")])
             .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE").output().unwrap();
         assert!(o.status.success());
-        let _ = std::fs::remove_dir_all(&probe.git_dir);
-        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        let git_dir = probe.git_dir.clone();
+        drop(probe);
+        let _ = std::fs::remove_dir_all(git_dir);
+        let s = Snapshots::open_as(&work, &base, true, &base.join("home")).unwrap();
         assert!(!s.git_dir.join("index").exists(), "a seed naming a missing object was kept");
         s.checkpoint("first").unwrap();
     }
@@ -620,7 +703,7 @@ mod tests {
     #[test]
     fn a_seed_git_cannot_use_is_dropped_and_the_snapshot_still_made() {
         let (base, work) = project("heal", &[("a.txt", b"one\n")], &[]);
-        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        let s = Snapshots::open_as(&work, &base, true, &base.join("home")).unwrap();
         assert!(s.git_dir.join(SEEDED).exists());
         let ghost = missing_id(&s);
         s.git(&["update-index", "--add", "--cacheinfo", &format!("100644,{ghost},ghost.txt")]).unwrap();

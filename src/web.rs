@@ -177,7 +177,7 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, port: u1
                         .iter().filter_map(|p| crate::provider::load_image(&p.display().to_string(), &agent.cfg.workdir(), 4_000_000).ok()).collect::<Vec<_>>();
                     let done = match submit(agent, &text, &images) {
                         Err(e) => json!({"type": "done", "status": "error", "summary": e.to_string()}),
-                        Ok(()) => match agent.run_turn() {
+                        Ok(_snapshots) => match agent.run_turn() {
                             Ok(o) => json!({"type": "done", "status": o.status.as_str(), "summary": o.summary}),
                             Err(crate::agent::Interrupted) => {
                                 let _ = agent.interrupted();

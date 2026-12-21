@@ -55,10 +55,13 @@ impl Agent {
         self.ui.info(&format!("compacting the context ({} tokens, {reason})…", meter::commas(before)));
         let original_sha = self.session.transcript_sha();
         let mut parts = vec![];
-        let mut tasks = vec![(prep.history.clone(), prep.previous.clone(), false)];
-        if !prep.prefix.is_empty() {
-            tasks.push((prep.prefix.clone(), String::new(), true));
-        }
+        // In one long tool loop there may be only the old summary and more steps of
+        // the same task. Update them together instead of summarizing the summary alone.
+        let tasks = if prep.history.is_empty() && !prep.previous.is_empty() {
+            vec![(prep.prefix, prep.previous, false)]
+        } else {
+            vec![(prep.history, prep.previous, false), (prep.prefix, String::new(), true)]
+        };
         for (messages, previous, split) in tasks {
             if messages.is_empty() && previous.is_empty() {
                 continue;

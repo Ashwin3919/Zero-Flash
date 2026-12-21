@@ -1,7 +1,7 @@
 //! Claude through the Messages API, streamed over raw HTTP. The transcript is the `messages` list; assistant
 //! turns are kept exactly as returned (thinking blocks and signatures included), as in Freehand.
 
-use super::{post_stream, read_sse, Call, Provider, Reply, Request, SendError, Usage};
+use super::{post_stream, Call, Provider, Reply, Request, SendError, Usage};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -395,16 +395,14 @@ impl Provider for Anthropic {
             ("x-api-key", key.to_string()),
             ("user-agent", format!("flash/{}", env!("CARGO_PKG_VERSION"))),
         ];
-        let stream = post_stream(req.cfg, &url, &headers, &params);
-        req.sent = Some(params); // for the trace: moved, not copied
-        let stream = stream?;
-
         let mut reply = Assembly::default();
         let on_text = &mut req.on_text;
-        read_sse(stream, req.cancel, |event, data| {
+        let result = post_stream(req.cfg, &url, &headers, &params, req.cancel, |event, data| {
             let Ok(ev) = serde_json::from_str::<Value>(data) else { return Ok(true) };
             reply.event(event, &ev, on_text)
-        })?;
+        });
+        req.sent = Some(params);
+        result?;
         let reply = reply.finish()?;
         self.request_ends.push(n_messages);
         if self.request_ends.len() > 3 {

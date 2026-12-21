@@ -90,6 +90,7 @@ impl Agent {
     }
 
     fn run_turn_inner(&mut self) -> Result<Outcome, Interrupted> {
+        self.last_bash_failure = None;
         self.on_backup = false; // each message tries the main model first
         let start_turn = self.session.n(Meta::Turn);
         let mut empty = 0;
@@ -198,14 +199,18 @@ impl Agent {
         let mut queued: Vec<String> = std::mem::take(&mut *self.inbox.lock().unwrap());
         if let Ok(text) = std::fs::read_to_string(self.session.state_dir.join("inbox.jsonl")) {
             let seen = self.session.n(Meta::InboxFileLines) as usize;
-            let lines: Vec<&str> = text.lines().collect();
+            let lines = whole_lines(&text);
             for l in lines.iter().skip(seen) {
-                if let Some(t) = serde_json::from_str::<Value>(l).ok().and_then(|v| v["text"].as_str().map(String::from)) {
+                let Ok(record) = serde_json::from_str::<Value>(l) else { continue };
+                if let Some(t) = record["subtask"].as_str() {
+                    queued.push(t.to_string());
+                } else if let Some(t) = record["text"].as_str() {
                     queued.push(format!("[a message from the person, who is watching this session] {t}"));
                 }
             }
             if lines.len() > seen {
                 self.session.set(Meta::InboxFileLines, json!(lines.len()));
+                self.ingest_subagents();
             }
         }
         for text in queued {
@@ -314,8 +319,20 @@ impl Agent {
     }
 }
 
+/// The lines that are complete: a record still being written (no newline yet) is read next time.
+fn whole_lines(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n').filter(|l| l.ends_with('\n')).map(str::trim_end).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_half_written_inbox_line_waits() {
+        assert_eq!(super::whole_lines("{\"a\":1}\n{\"b\":"), ["{\"a\":1}"]);
+        assert_eq!(super::whole_lines("x\ny\n"), ["x", "y"]);
+        assert!(super::whole_lines("").is_empty());
+    }
+
     use super::*;
 
     #[test]

@@ -57,6 +57,7 @@ pub struct Agent {
     token_limit: Option<u64>,
     /// The main model failed during this message: calls go to `backup_model` until the next one.
     on_backup: bool,
+    last_bash_failure: Option<String>,
     /// The judge's verdicts in this session, by exact command: (allowed, reason).
     judged: std::collections::HashMap<String, (bool, String)>,
 }
@@ -74,7 +75,7 @@ impl Agent {
         let trace = Trace::new(&s.dir);
         Ok(Agent { session: s, cfg, items: vec![], provider, prompt, notes: vec![], user, cancel, ui, trace, approver: None,
                    session_allow: vec![], inbox: Arc::new(std::sync::Mutex::new(vec![])), plan_mode: false, token_limit: None, on_backup: false,
-                   judged: Default::default() })
+                   last_bash_failure: None, judged: Default::default() })
     }
 
     // ---- what front ends may see and set ------------------------------------------------------------------ //
@@ -101,6 +102,14 @@ impl Agent {
     pub fn set_plan_mode(&mut self, on: bool) {
         self.plan_mode = on;
     }
+    /// In plan mode: commands cannot change files.
+    pub fn plan_mode(&self) -> bool {
+        self.plan_mode
+    }
+    /// The flag that stops this session's work (Esc, a cancel from the editor).
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
     /// Stop runs before a model call once the session's input + output tokens reach `limit` (None: no limit). The
     /// run ends as stopped_max_cost, its summary naming the token budget.
     pub fn set_token_limit(&mut self, limit: Option<u64>) {
@@ -124,6 +133,7 @@ impl Agent {
         self.items = self.session.load_state()?.unwrap_or_default();
         self.session.add(Meta::Restarts, 1);
         self.repair_tool_pairs()?;
+        self.ingest_subagents();
         self.session.log(&format!("resumed at turn {} ({} items)", self.session.n(Meta::Turn), self.items.len()));
         Ok(())
     }

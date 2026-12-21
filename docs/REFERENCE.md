@@ -250,6 +250,16 @@ the command, and its output is the reason the model sees.
 Several run in parallel, they nest at most `subagent_max_depth` (2) levels, and their cost counts toward the parent.
 `"subagents": false` turns them off.
 
+**Two flash sessions in one folder.** With snapshots on, one turn at a time changes a folder: a second turn
+waits until the first finishes (“waiting for the other flash in this folder”, Esc stops the wait and the message
+is not sent), so each turn's `/diff` and `/undo` hold only its own changes. Read-only turns (`/plan`, `/review`,
+plan mode) and read-only helpers do not wait; `/diff`, `/undo` and `/rewind` say so when the folder is busy. A
+helper or `flash -p` the model starts shares its parent's turn. If the checkpoint itself fails, the turn goes on
+and says it has no `/undo` checkpoint. For writers that should work at the same time, give each its own folder or Git worktree.
+
+**Stopping a goal.** Press Esc or Ctrl+C, or enter `/goal pause` during a turn or its verification command.
+Use `/goal resume` to continue. Without `--verify`, Flash labels completion as the model’s assessment.
+
 ## Configuration
 
 `~/.flash/config.json` holds your defaults. Each session copies them into its own `config.json`, which wins on
@@ -281,7 +291,7 @@ resume. Command-line flags win over both.
 | `deny_commands` / `allow_commands` | `[]` | regexes always refused / prefixes never asked about |
 | `sandbox` | `off` | `off`, `workspace-write`, `read-only` |
 | `sandbox_network` | `true` | network inside the sandbox |
-| `snapshots` | `true` | per-message snapshots for `/undo` |
+| `snapshots` | `true` | save a checkpoint for `/undo` before each message. A second turn in the same folder waits for the first |
 | `show_diffs` | `true` | one line after each turn in chat: the files changed, with lines added and removed (`/diff` shows the diff) |
 | `ui` | interface | `classic` for the plain line-by-line chat |
 | `backup_model` | none | used for the rest of a message when the main model is down, overloaded, rate-limited or unknown |

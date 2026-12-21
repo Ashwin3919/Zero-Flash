@@ -98,12 +98,20 @@ fn session_prompt(dir: &Path, workdir: &Path, interactive: bool) -> Result<(Stri
 
 /// A snapshot before a message. If it takes more than a moment (a big folder's first one), say so, so the chat
 /// is not taken for frozen.
-fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str, before: &str, ui: &ui::Display) -> Result<String> {
-    if snapshots::off_here(work).is_some() {
-        return Err(anyhow::anyhow!("snapshots are off here"));
-    }
+fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str, before: &str, ui: &ui::Display,
+                      cancel: &std::sync::atomic::AtomicBool, nested: bool) -> Result<snapshots::Snapshots> {
+    // another Flash turn in this folder: wait for it (its changes must not show up in this turn's diff or undo).
+    // Not when this flash runs inside a flash command: the turn holding the folder is waiting for this one.
+    let snaps = if nested {
+        snapshots::Snapshots::open_now(work, session_dir)?
+    } else {
+        snapshots::Snapshots::open(work, session_dir, cancel, &|| ui.note(snapshots::WAITING))?
+    };
     std::thread::scope(|scope| {
-        let job = scope.spawn(|| snapshots::Snapshots::open(work, session_dir).and_then(|s| s.checkpoint_for(label, before)));
+        let job = scope.spawn(|| {
+            snaps.checkpoint_for(label, before)?;
+            Ok(())
+        });
         let started = std::time::Instant::now();
         let mut told = false;
         while !job.is_finished() {
@@ -114,24 +122,16 @@ fn checkpoint_telling(work: &Path, session_dir: &Path, label: &str, before: &str
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         job.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the snapshot failed")))
-    })
+    })?;
+    Ok(snaps)
 }
 
 /// The person's message: a snapshot of the files first (for /undo), the context block in front of a session's
 /// first message, images attached, then saved so the session holds it even if the turn is stopped.
-pub fn submit(agent: &mut Agent, text: &str, images: &[(String, String)]) -> Result<()> {
+/// Keep the returned snapshot alive until the turn and its file reporting finish.
+pub fn submit(agent: &mut Agent, text: &str, images: &[(String, String)]) -> Result<Option<snapshots::Snapshots>> {
     agent.adopt_edits("between turns");
-    if agent.cfg.bool("snapshots", true) {
-        let work = agent.cfg.workdir();
-        if let Some(why) = snapshots::off_notice(&work) {
-            agent.ui.note(&format!("snapshots are off ({why}), so /undo and /diff won't work. Start flash in a project folder to have them."));
-        }
-        // the conversation as it is before this message: what /rewind matches the snapshot by
-        let before = session::sha_json(agent.items());
-        if let Err(e) = checkpoint_telling(&work, &agent.session.dir, text, &before, &agent.ui) {
-            agent.session.journal("snapshot_failed", json!({"error": e.to_string()}));
-        }
-    }
+    let checkpoint = checkpoint(agent, text)?;
     let first = agent.items().is_empty();
     if first && !agent.session.dir.join("task.md").exists() {
         std::fs::write(agent.session.dir.join("task.md"), text)?;
@@ -141,7 +141,39 @@ pub fn submit(agent: &mut Agent, text: &str, images: &[(String, String)]) -> Res
     agent.push_item(m);
     agent.session.journal("user", json!({"text": text, "images": images.len()}));
     agent.session.set(Meta::Status, json!("running"));
-    agent.save()
+    agent.save()?;
+    Ok(checkpoint)
+}
+
+pub fn checkpoint(agent: &mut Agent, text: &str) -> Result<Option<snapshots::Snapshots>> {
+    if !agent.cfg.bool("snapshots", true) {
+        return Ok(None);
+    }
+    // a read-only turn (plan mode) changes no files: no checkpoint, and no waiting for another turn in this folder
+    if agent.plan_mode() {
+        return Ok(None);
+    }
+    let work = agent.cfg.workdir();
+    if snapshots::off_here(&work).is_some() {
+        if let Some(why) = snapshots::off_notice(&work) {
+            agent.ui.note(&format!("snapshots are off ({why}), so /undo and /diff won't work. Start flash in a project folder to have them."));
+        }
+        return Ok(None);
+    }
+    let before = session::sha_json(agent.items());
+    let cancel = agent.cancel_flag();
+    let nested = std::env::var_os("FLASH_SANDBOXED").is_some() || std::env::var_os("FLASH_UNSANDBOXED").is_some();
+    match checkpoint_telling(&work, &agent.session.dir, text, &before, &agent.ui, &cancel, nested) {
+        Ok(snaps) => Ok(Some(snaps)),
+        Err(e) if e.to_string() == snapshots::STOPPED_WAITING => Err(e),
+        Err(e) => {
+            // the turn goes on without a checkpoint: a broken snapshot store must not stop all work
+            agent.session.journal("snapshot_failed", json!({"error": e.to_string()}));
+            let why = if nested && e.to_string() == snapshots::BUSY { "the flash that ran this command holds the folder".to_string() } else { e.to_string() };
+            agent.ui.note(&format!("no /undo checkpoint for this message ({why})"));
+            Ok(None)
+        }
+    }
 }
 
 /// Something the person shares without asking for a turn (`!command` output): added to the context.

@@ -29,18 +29,53 @@ pub fn depth() -> u64 {
     std::env::var("FLASH_SUB_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(0)
 }
 
+/// Whether a background helper wrote its answer to the parent's inbox, and why it stopped early if it did not.
+static DELIVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static EARLY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn refuse(why: &str) -> Result<i32> {
+    println!("[subagent refused: {why}]");
+    *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = format!("refused: {why}");
+    Ok(2)
+}
+
 pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     if let Some(i) = args.iter().position(|a| a == "--follow-up") {
         return resume(args, i);
     }
+    // Only the interactive /subtask has a parent that may quit before the answer is ready.
+    let background = std::env::var_os("FLASH_BACKGROUND_TASK").is_some();
+    std::env::remove_var("FLASH_BACKGROUND_TASK");
+    let r = run_new(args, overrides, background);
+    // a background helper that stopped before its answer: its session still hears of it, exactly once
+    let parent = std::env::var("FLASH_SESSION").ok().filter(|p| Path::new(p).join(".state").is_dir());
+    if let (true, Some(p), false) = (background, parent, DELIVERED.load(std::sync::atomic::Ordering::SeqCst)) {
+        let why = match &r {
+            Err(e) => format!("{e:#}"),
+            Ok(code) => Some(EARLY.lock().unwrap_or_else(|e| e.into_inner()).clone()).filter(|w| !w.is_empty())
+                .unwrap_or_else(|| format!("it ended early (exit {code})")),
+        };
+        let task = read_question(args).unwrap_or_default();
+        let _ = to_inbox(Path::new(&p), &format!("[a background subtask the person started failed]\nTask: {task}\nWhy: {why}"));
+    }
+    r
+}
+
+/// One record in a session's inbox, read at its next model step (one write: readers skip partial lines).
+fn to_inbox(session: &Path, text: &str) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(session.join(".state/inbox.jsonl"))?;
+    file.write_all(format!("{}\n", json!({"subtask": text})).as_bytes())?;
+    Ok(())
+}
+
+fn run_new(args: &[String], overrides: &Map<String, Value>, background: bool) -> Result<i32> {
     let write = args.iter().any(|a| a == "--write");
     let task = read_question(args)?;
     let parent = std::env::var("FLASH_SESSION").ok().filter(|p| Path::new(p).join(".state").is_dir());
     let mut ov = inherit(overrides, parent.as_deref());
     if let Some(left) = parent.as_deref().and_then(|p| budget_left(Path::new(p))).filter(|_| !overrides.contains_key("max_cost_usd")) {
         if left <= 0.0 {
-            println!("[subagent refused: this session's max_cost_usd is spent; answer this yourself]");
-            return Ok(2);
+            return refuse("this session's max_cost_usd is spent; answer this yourself");
         }
         ov.insert("max_cost_usd".into(), json!(left));
     }
@@ -48,8 +83,7 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     let depth = depth();
     let max = user.u64("subagent_max_depth").unwrap_or(2);
     if depth >= max {
-        println!("[subagent refused: subagents may not start more subagents beyond depth {max}; answer this yourself]");
-        return Ok(2);
+        return refuse(&format!("subagents may not start more subagents beyond depth {max}; answer this yourself"));
     }
     let cwd = std::env::current_dir()?;
     ov.insert("workdir".into(), json!(cwd.display().to_string()));
@@ -60,6 +94,7 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
         }
     }
     if !write {
+        ov.insert("snapshots".into(), json!(false));
         restrict_to_reading(&mut ov, &cwd);
     }
     std::env::set_var("FLASH_SUB_DEPTH", (depth + 1).to_string());
@@ -67,6 +102,11 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     let dir = commands::sessions_dir().join(session::new_session_id());
     let launch = Launch { dir: &dir, resuming: false, overrides: &ov, interactive: false };
     let mut agent = app::open_session(&launch, ui::Display::new(true), Arc::new(AtomicBool::new(false)))?;
+    // A synchronous helper invoked from the parent's bash tool is part of that turn.
+    // The parent already owns its checkpoint. Independent background writers need their own.
+    if write && !background && parent.is_some() && (std::env::var_os("FLASH_SANDBOXED").is_some() || std::env::var_os("FLASH_UNSANDBOXED").is_some()) {
+        agent.cfg.set("snapshots", json!(false));
+    }
     agent.session.set(Meta::Parent, json!(parent));
     agent.session.set(Meta::Subagent, json!(true));
     agent.session.set(Meta::Title, json!(format!("[sub] {}", task.lines().next().unwrap_or("").chars().take(60).collect::<String>())));
@@ -74,7 +114,7 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     let heartbeat = parent.as_deref().map(|p| Heartbeat::start(Path::new(p), &dir, &task));
     let before = Usage::default();
     let access = if write { "" } else { " You have read-only access: do not try to change files." };
-    app::submit(&mut agent, &format!("{PREFACE}{access}\n\n{task}"), &[])?;
+    let _snapshots = app::submit(&mut agent, &format!("{PREFACE}{access}\n\n{task}"), &[])?;
     let (status, answer) = match agent.run_turn() {
         Ok(o) => (o.status, o.summary),
         Err(Interrupted) => (Status::Interrupted, String::new()),
@@ -85,9 +125,9 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     }
 
     let m = &agent.session;
-    println!("{}", answer.trim_end());
-    println!(
-        "[subagent {}: {status} · {} turns · in {} out {} · {}]",
+    let output = format!(
+        "{}\n[subagent {}: {status} · {} turns · in {} out {} · {}]",
+        answer.trim_end(),
         file_name(&dir),
         m.n(Meta::Turn),
         meter::commas(m.n(Meta::InputTokens)),
@@ -96,7 +136,13 @@ pub fn run(args: &[String], overrides: &Map<String, Value>) -> Result<i32> {
     );
     if let Some(p) = parent {
         report_to_parent(Path::new(&p), &agent, &task, status, &before);
+        if background {
+            to_inbox(Path::new(&p), &format!("[a background subtask the person started has finished]\nTask: {task}\nResult:\n{output}"))?;
+            DELIVERED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
+    // A closed parent's pipe can raise SIGPIPE. Persist the result and cost first.
+    println!("{output}");
     Ok(if status == Status::Done { 0 } else { 1 })
 }
 
@@ -119,12 +165,13 @@ fn resume(args: &[String], i: usize) -> Result<i32> {
     let before = Usage::of(&agent);
     let task = meta["title"].as_str().unwrap_or("").trim_start_matches("[sub] ").to_string();
     let heartbeat = parent.as_deref().map(|p| Heartbeat::start(Path::new(p), &dir, &task));
-    if message.trim().is_empty() {
+    let _snapshots = if message.trim().is_empty() {
         agent.session.set(Meta::Status, json!("running"));
         agent.save()?;
+        app::checkpoint(&mut agent, "follow-up")?
     } else {
-        app::submit(&mut agent, &message, &[])?;
-    }
+        app::submit(&mut agent, &message, &[])?
+    };
     let (status, answer) = match agent.run_turn() {
         Ok(o) => (o.status, o.summary),
         Err(Interrupted) => (Status::Interrupted, String::new()),

@@ -247,10 +247,13 @@ impl Server {
 /// Run one prompt; returns the ACP stop reason.
 fn run_prompt(agent: &mut Agent, out: &Out, sid: &str, text: &str, images: &[(String, String)]) -> &'static str {
     let say = |t: String| update(out, sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}));
-    if let Err(e) = submit(agent, text, images) {
-        say(format!("[error: {e}]"));
-        return "end_turn";
-    }
+    let _snapshots = match submit(agent, text, images) {
+        Ok(snaps) => snaps,
+        Err(e) => {
+            say(format!("[error: {e}]"));
+            return "end_turn";
+        }
+    };
     match agent.run_turn() {
         Ok(o) => {
             if o.status != Status::Done {

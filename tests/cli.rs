@@ -563,3 +563,125 @@ fn project_instructions_survive_compaction() {
     assert!(first.contains("compacted into the following summary"), "{first}");
     assert!(first.contains("XYZZY-RULE"), "AGENTS.md is back in front of the summary: {first}");
 }
+
+#[test]
+fn a_busy_folder_makes_the_next_turn_wait_until_it_is_free() {
+    let dir = Scratch::new("busy");
+    let mock = Mock::start(vec![answer("ready"), tool_call("touch safe.txt"), answer("done")]);
+    assert!(flash(&dir, &mock, &["--json", "start"]).status.success());
+    let private = std::fs::read_dir(dir.0.join("home/snapshots")).unwrap().next().unwrap().unwrap().path();
+    let lock = std::fs::File::open(private.join("turn.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let session = dir.session();
+    let child = flash_cmd(&dir, &mock).args(["--json", "--resume", session.to_str().unwrap(), "edit"])
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(mock.requests().len(), 1, "no model call while another turn holds the folder");
+    assert!(!dir.work().join("safe.txt").exists());
+    drop(lock);
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(String::from_utf8_lossy(&done.stdout).contains("waiting for the other flash in this folder")
+        || String::from_utf8_lossy(&done.stderr).contains("waiting for the other flash in this folder"), "it said it was waiting");
+    assert_eq!(json_lines(&done).last().unwrap()["files_changed"][0]["path"], "safe.txt");
+}
+
+#[test]
+fn a_flash_run_by_a_flash_command_does_not_wait_for_its_parent() {
+    let dir = Scratch::new("nested");
+    let mock = Mock::start(vec![answer("ready"), answer("child done")]);
+    assert!(flash(&dir, &mock, &["--json", "start"]).status.success());
+    let private = std::fs::read_dir(dir.0.join("home/snapshots")).unwrap().next().unwrap().unwrap().path();
+    let lock = std::fs::File::open(private.join("turn.lock")).unwrap();
+    lock.try_lock().unwrap(); // the parent's turn
+    let out = flash_cmd(&dir, &mock).env("FLASH_UNSANDBOXED", "1")
+        .args(["--resume", dir.session().to_str().unwrap(), "-p", "lint"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the flash that ran this command holds the folder"));
+    assert_eq!(mock.requests().len(), 2);
+}
+
+#[test]
+fn a_broken_snapshot_store_does_not_stop_the_turn() {
+    let dir = Scratch::new("brokensnap");
+    let mock = Mock::start(vec![answer("done")]);
+    std::fs::create_dir_all(dir.0.join("home")).unwrap();
+    std::fs::write(dir.0.join("home/snapshots"), "not a folder").unwrap();
+    let out = flash(&dir, &mock, &["-p", "hi"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no /undo checkpoint for this message"));
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn background_answer_reaches_the_closed_parent_once() {
+    let dir = Scratch::new("closed-parent");
+    let mock = Mock::start(vec![answer("ready"), answer("unique-helper-answer"), answer("ok"), answer("ok")]);
+    assert!(flash(&dir, &mock, &["--json", "start"]).status.success());
+    let child = Command::new(env!("CARGO_BIN_EXE_flash"))
+        .env("FLASH_HOME", dir.0.join("home")).env("FLASH_E2E_KEY", "test-key")
+        .env("FLASH_SESSION", dir.session()).env("FLASH_BACKGROUND_TASK", "1")
+        .env_remove("FLASH_SUB_DEPTH").current_dir(dir.work())
+        .args(["sub", "inspect files"]).output().unwrap();
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stderr));
+    for _ in 0..2 {
+        assert!(flash(&dir, &mock, &["--json", "--resume", dir.session().to_str().unwrap(), "continue"]).status.success());
+        let messages = mock.requests().last().unwrap()["messages"].to_string();
+        assert_eq!(messages.matches("unique-helper-answer").count(), 1);
+    }
+    assert_eq!(read_json(&dir.session().join(".state/meta.json"))["subagents"], 1);
+}
+
+#[test]
+fn trace_reconstructs_every_message_after_multiple_tool_calls() {
+    let dir = Scratch::new("trace");
+    let mock = Mock::start(vec![tool_call("echo one"), tool_call("echo two"), answer("finished")]);
+    assert!(flash(&dir, &mock, &["--json", "start"]).status.success());
+    let trace = dir.0.join("home/trace/session");
+    assert!(read_json(&trace.join("0003.request.json"))["previous_messages"].as_u64().unwrap() > 0);
+    for (i, request) in mock.requests().iter().enumerate() {
+        let rec = flash::trace::read_request(&trace, i as u64 + 1).unwrap();
+        assert_eq!(rec["body"]["messages"], request["messages"]);
+    }
+}
+
+#[test]
+fn a_synchronous_writing_helper_uses_the_parent_checkpoint() {
+    let dir = Scratch::new("write-helper");
+    let bin = env!("CARGO_BIN_EXE_flash");
+    let mock = Mock::start(vec![tool_call(&format!("{bin} sub --write 'make the file'")), tool_call("touch helper.txt"),
+                                answer("created"), answer("parent done")]);
+    let out = flash(&dir, &mock, &["--json", "ask a helper"]);
+    assert!(out.status.success());
+    assert_eq!(json_lines(&out).last().unwrap()["files_changed"], json!([{"status": "A", "path": "helper.txt"}]));
+}
+
+#[test]
+fn repeated_failure_gives_feedback_without_an_extra_call() {
+    let dir = Scratch::new("repeat");
+    let mock = Mock::start(vec![tool_call("exit 3"), tool_call("exit 3"), answer("changed approach")]);
+    let out = flash(&dir, &mock, &["--json", "try twice"]);
+    assert!(out.status.success());
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[1]["messages"].to_string().contains("failed the same way twice"));
+    assert!(requests[2]["messages"].to_string().contains("failed the same way twice"));
+}
+
+#[test]
+fn interrupt_does_not_wait_for_a_silent_provider() {
+    use std::time::{Duration, Instant};
+    let dir = Scratch::new("silent");
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mock = Mock { base: format!("http://{}/v1", server.server_addr()), requests: Default::default() };
+    let child = flash_cmd(&dir, &mock).args(["--json", "--set", "stream_idle_timeout_ms=5000", "wait"])
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    // Keep the connection open with no response at all, including headers.
+    let _request = server.recv_timeout(Duration::from_secs(5)).unwrap().expect("provider request");
+    let start = Instant::now();
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    let out = child.wait_with_output().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(out.status.code(), Some(130));
+    assert_eq!(json_lines(&out).last().unwrap()["status"], "interrupted");
+}

@@ -56,6 +56,7 @@ impl Agent {
     }
 
     pub(super) fn run_bash(&mut self, args: &Value, k: usize) -> Result<String, Interrupted> {
+        let previous_failure = self.last_bash_failure.take();
         let outfile = self.session.out_dir.join(format!("t{:03}_c{k}.txt", self.session.n(Meta::Turn)));
         let cmd = args["command"].as_str().unwrap_or("").to_string();
         let workdir = self.cfg.workdir();
@@ -163,6 +164,13 @@ Changes to the prompt need their approval: tell them what you changed and ask th
                         let now: Vec<String> = applied.iter().map(|k| format!("{k} = {}", self.cfg.get(k).cloned().unwrap_or(Value::Null))).collect();
                         self.ui.info(&format!("settings changed: {}", now.join(", ")));
                         return Ok(format!("{}\n[flash: applied to this session from now on: {}]", o.text, now.join(", ")));
+                    }
+                } else {
+                    let failure = crate::session::sha_json(&(&cmd, o.exit_code, o.output_without_timing()));
+                    let repeated = previous_failure.as_ref() == Some(&failure);
+                    self.last_bash_failure = Some(failure);
+                    if repeated {
+                        return Ok(format!("{}\n[flash: this command failed the same way twice. Check the cause before retrying.]", o.text));
                     }
                 }
                 Ok(o.text)

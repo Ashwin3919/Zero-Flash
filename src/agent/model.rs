@@ -147,7 +147,7 @@ Check your provider's prompt caching. (\"cache_warning\": false in ~/.flash/conf
             let result = self.provider.send(&mut req);
             let sent = req.sent.take();
             self.ui.end_text();
-            let n = sent.map(|b| self.trace.request(self.session.n(Meta::Turn), purpose, &b));
+            let n = sent.map(|b| self.trace.request(self.session.n(Meta::Turn), purpose, b));
             let latency = t0.elapsed().as_secs_f64();
             let err = match result {
                 Ok(r) => {
