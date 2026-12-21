@@ -147,7 +147,9 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
             }
             continue;
         }
-        r.turn(&text)?;
+        if let Err(e) = r.turn(&text) {
+            crate::out!("{}", r.agent.ui.warn(&format!("{e:#}")));
+        }
     }
     let _ = r.rl.save_history(&crate::config::flash_home().join("history"));
     idle(&mut r.agent);
@@ -400,7 +402,7 @@ impl Repl {
         Ok(())
     }
 
-    /// /subtask: a helper agent in the background; its answer is added to the context when it finishes.
+    /// /subtask runs in the background and sends its answer through the session inbox.
     fn start_subtask(&mut self, task: &str, write: bool) -> Result<()> {
         // a session with no message yet is not saved: save it, so its answer has a session to come back to
         if !self.agent.session.transcript_path().exists() {
@@ -412,14 +414,16 @@ impl Repl {
         if write {
             cmd.arg("--write");
         }
-        cmd.arg(task).current_dir(self.agent.cfg.workdir()).env("FLASH_SESSION", &self.agent.session.dir)
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        cmd.arg(task).current_dir(self.agent.cfg.workdir()).env("FLASH_SESSION", &self.agent.session.dir).env("FLASH_BACKGROUND_TASK", "1")
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let child = cmd.spawn()?;
         let done = self.subtasks.clone();
         let t = task.to_string();
         let origin = self.agent.session.dir.clone();
         std::thread::spawn(move || {
-            let out = child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_else(|e| e.to_string());
+            let out = child.wait_with_output().map(|o| {
+                String::from_utf8_lossy(if o.stdout.is_empty() { &o.stderr } else { &o.stdout }).into_owned()
+            }).unwrap_or_else(|e| e.to_string());
             done.lock().unwrap().push((t, out, origin));
         });
         self.say(&format!("subtask started{}: {} · its row shows below while it works; /tasks lists them",
@@ -443,16 +447,12 @@ impl Repl {
         }
     }
 
-    /// Subtasks that finished since the last look: shown, and added to the model's context.
-    /// One started in another session (the person moved on with /new or /resume) is kept for that session instead,
-    /// and added to its context when it is opened again.
+    /// The child already delivered its answer to the originating session's inbox.
     fn collect_subtasks(&mut self) -> Result<()> {
         let done: Vec<(String, String, PathBuf)> = std::mem::take(&mut *self.subtasks.lock().unwrap());
         for (task, out, origin) in done {
             let short: String = task.chars().take(70).collect();
-            let text = format!("[a background subtask the person started has finished]\nTask: {task}\nResult:\n{}", out.trim_end());
             if origin != self.agent.session.dir {
-                keep_for_later(&origin, &text)?;
                 let id = origin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 crate::out!("{}", self.agent.ui.accent(&format!("● subtask done: {short} · it belongs to the session “{}”; \
 its answer is added there when you /resume {id}", commands::title(&origin))));
@@ -460,8 +460,8 @@ its answer is added there when you /resume {id}", commands::title(&origin))));
             }
             crate::out!("{}", self.agent.ui.accent(&format!("● subtask done: {short}")));
             crate::tui::print_above(&format!("{}\n", out.trim_end()));
-            add_context(&mut self.agent, &text)?;
             self.agent.ingest_subagents();
+            self.agent.session.save_meta()?;
         }
         if crate::tui::active() {
             crate::tui::set_stats(self.agent.stats());
@@ -619,11 +619,10 @@ its answer is added there when you /resume {id}", commands::title(&origin))));
     }
 
     /// The files this message changed, on one line (config "show_diffs": false turns it off).
-    fn show_turn_diff(&self) {
+    fn show_turn_diff(&self, snaps: &crate::snapshots::Snapshots) {
         if !self.agent.cfg.bool("show_diffs", true) {
             return;
         }
-        let Ok(snaps) = crate::snapshots::Snapshots::open(&self.agent.cfg.workdir(), &self.agent.session.dir) else { return };
         let Some(last) = snaps.entries().last().cloned() else { return };
         let commit = last["commit"].as_str().unwrap_or("").to_string();
         let Ok(changes) = snaps.changes_since(&commit) else { return };
@@ -684,17 +683,17 @@ its answer is added there when you /resume {id}", commands::title(&origin))));
         self.take_kept()
     }
 
-    /// Subtask answers that finished while this session was not open: into its context now.
+    /// Import pending answers from sessions created before helpers wrote directly to the inbox.
     fn take_kept(&mut self) -> Result<()> {
         let f = kept_file(&self.agent.session.dir);
         let Ok(text) = std::fs::read_to_string(&f) else { return Ok(()) };
-        let _ = std::fs::remove_file(&f);
         for v in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
             if let Some(t) = v["text"].as_str() {
                 add_context(&mut self.agent, t)?;
                 self.say("a subtask started in this session finished while it was closed: its answer is in the context");
             }
         }
+        std::fs::remove_file(f)?;
         self.agent.ingest_subagents();
         Ok(())
     }
@@ -703,13 +702,6 @@ its answer is added there when you /resume {id}", commands::title(&origin))));
 /// Where a session's subtask answers wait while it is not the open one.
 fn kept_file(session: &Path) -> PathBuf {
     session.join(".state").join("kept-subtasks.jsonl")
-}
-
-fn keep_for_later(session: &Path, text: &str) -> Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(kept_file(session))?;
-    writeln!(f, "{}", json!({"text": text}))?;
-    Ok(())
 }
 
 /// The kinds /context counts, in order, with their colour.

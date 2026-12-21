@@ -295,9 +295,9 @@ fn json_line(v: &Value) {
 }
 
 /// `--json`'s last line: how the run ended, the answer, the numbers, and the files changed since the message.
-fn result_json(agent: &Agent, status: Status, summary: &str) -> Value {
+fn result_json(agent: &Agent, snaps: Option<&flash::snapshots::Snapshots>, status: Status, summary: &str) -> Value {
     let s = &agent.session;
-    json!({
+    let mut result = json!({
         "type": "result",
         "status": status.as_str(),
         "exit_code": status.exit_code(),
@@ -309,21 +309,23 @@ fn result_json(agent: &Agent, status: Status, summary: &str) -> Value {
         "output_tokens": s.n(Meta::OutputTokens),
         "cost_usd": agent.cost_known().then(|| s.f(Meta::CostUsd)),
         "duration_s": ((session::now() - s.f(Meta::T0)) * 10.0).round() / 10.0,
-        "files_changed": files_changed(agent),
-    })
+        "files_changed": [],
+    });
+    if let Some(snaps) = snaps {
+        match files_changed(snaps) {
+            Ok(changes) => result["files_changed"] = json!(changes),
+            Err(e) => result["files_changed_error"] = json!(e.to_string()),
+        }
+    }
+    result
 }
 
-/// The files changed since the last snapshot (taken before the message), as `{"status": "A"|"M"|"D", "path"}`.
-/// Empty when snapshots are off.
-fn files_changed(agent: &Agent) -> Vec<Value> {
-    if !agent.cfg.bool("snapshots", true) {
-        return vec![];
-    }
-    let Ok(snaps) = flash::snapshots::Snapshots::open(&agent.cfg.workdir(), &agent.session.dir) else { return vec![] };
-    let Some(commit) = snaps.entries().last().and_then(|e| e["commit"].as_str().map(String::from)) else { return vec![] };
-    snaps.changes_since(&commit).unwrap_or_default().into_iter()
+fn files_changed(snaps: &flash::snapshots::Snapshots) -> Result<Vec<Value>> {
+    let entries = snaps.entries();
+    let commit = entries.last().and_then(|e| e["commit"].as_str()).ok_or_else(|| anyhow::anyhow!("missing checkpoint"))?;
+    Ok(snaps.changes_since(commit)?.into_iter()
         .map(|c| json!({"status": c.status.to_string(), "path": c.path}))
-        .collect()
+        .collect())
 }
 
 /// `flash -p TASK` (and `--json`): one run, activity on stderr (or as JSON events on stdout), the outcome as the
@@ -335,22 +337,33 @@ fn run_headless(dir: &Path, resuming: bool, args: &Args, task: Option<String>, c
     let launch = Launch { dir, resuming, overrides: &args.overrides, interactive: false };
     let display = if args.json { ui::Display::headless(Box::new(|e: &ui::Event| json_line(&e.to_json()))) } else { ui::Display::new(args.quiet) };
     let mut agent = app::open_session(&launch, display, cancel)?;
-    match &task {
-        Some(t) => app::submit(&mut agent, t, &[])?,
-        None => agent.save()?,
-    }
+    let start = match &task {
+        Some(t) => app::submit(&mut agent, t, &[]),
+        None => {
+            agent.save()?;
+            app::checkpoint(&mut agent, "resume")
+        }
+    };
+    let snapshots = match start {
+        Ok(snaps) => snaps,
+        Err(e) if args.json => {
+            json_line(&result_json(&agent, None, Status::Error, &e.to_string()));
+            return Ok(Status::Error.exit_code());
+        }
+        Err(e) => return Err(e),
+    };
     let session_dir = agent.session.dir.display().to_string();
     let Ok(out) = agent.run_turn() else {
         agent.interrupted()?;
         if args.json {
-            json_line(&result_json(&agent, Status::Interrupted, ""));
+            json_line(&result_json(&agent, snapshots.as_ref(), Status::Interrupted, ""));
         }
         agent.ui.final_line(&format!("interrupted · resume with: flash --resume {session_dir}"));
         return Ok(Status::Interrupted.exit_code());
     };
     agent.finish(out.status, &out.summary)?;
     if args.json {
-        json_line(&result_json(&agent, out.status, &out.summary));
+        json_line(&result_json(&agent, snapshots.as_ref(), out.status, &out.summary));
         return Ok(out.status.exit_code());
     }
     let done = out.status == Status::Done;

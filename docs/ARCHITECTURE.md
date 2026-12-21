@@ -383,7 +383,11 @@ A cost is shown only when the service reported the cost of every call (OpenRoute
 
 JSON is written as Python's `json.dumps(indent=1, ensure_ascii=False)` would, via a temp file and rename.
 
-Snapshots: before each message, `git add -A` into a private index (`.gitignore` honoured, files over 1 MB and
+A request trace with `previous_messages` reuses that many messages from the preceding request. Flash checks
+the entire prefix for equality before omitting it. `flash trace SESSION N` reconstructs the full request.
+
+The private snapshot repository has a per-folder lock held from checkpoint through final diff.
+Before each message, `git add -A` into a private index (`.gitignore` honoured, files over 1 MB and
 `node_modules/`, `target/` … left out), `write-tree`, `commit-tree`, and a ref to keep it. `/diff` compares that
 commit with a fresh tree of the folder; `/undo` checks out modified and deleted paths and removes added ones.
 The project's own repository, index and branches are never written.
@@ -431,9 +435,9 @@ forces a compaction with the focus appended to the summary prompt. Turns in the 
 budget) and repeats turns until the last line of a reply is `GOAL MET` (and the check exits 0) or `GOAL BLOCKED`, at
 most 7 per run; an error, a limit, the budget or the same reply twice pauses it. `/plan` (`repl/plan.rs`) runs
 planning turns in plan mode (read-only sandbox), keeps the plan in meta (`plan`), and offers implement, refine, or
-implement in a fresh session. `/subtask` starts `flash sub` as a background process and adds its answer to the context
-of the session that started it when it finishes (kept in that session's `.state/kept-subtasks.jsonl` until it is open
-again). `/review` and `/security-review` run one turn in plan mode. `/context`
+implement in a fresh session. A background `/subtask` writes its answer into the originating session's
+`.state/inbox.jsonl` before printing. The existing inbox cursor delivers that answer on the next model step,
+including after a restart. `/review` and `/security-review` run one turn in plan mode. `/context`
 estimates tokens per kind of content. `/memory`, `/add-dir`, `/cd` and `/config` change files or settings and queue a
 note so the model learns of the change with the next message.
 

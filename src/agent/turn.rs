@@ -90,6 +90,7 @@ impl Agent {
     }
 
     fn run_turn_inner(&mut self) -> Result<Outcome, Interrupted> {
+        self.last_bash_failure = None;
         self.on_backup = false; // each message tries the main model first
         let start_turn = self.session.n(Meta::Turn);
         let mut empty = 0;
@@ -200,12 +201,16 @@ impl Agent {
             let seen = self.session.n(Meta::InboxFileLines) as usize;
             let lines: Vec<&str> = text.lines().collect();
             for l in lines.iter().skip(seen) {
-                if let Some(t) = serde_json::from_str::<Value>(l).ok().and_then(|v| v["text"].as_str().map(String::from)) {
+                let Ok(record) = serde_json::from_str::<Value>(l) else { continue };
+                if let Some(t) = record["subtask"].as_str() {
+                    queued.push(t.to_string());
+                } else if let Some(t) = record["text"].as_str() {
                     queued.push(format!("[a message from the person, who is watching this session] {t}"));
                 }
             }
             if lines.len() > seen {
                 self.session.set(Meta::InboxFileLines, json!(lines.len()));
+                self.ingest_subagents();
             }
         }
         for text in queued {

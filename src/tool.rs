@@ -95,6 +95,13 @@ pub struct BashOutcome {
     pub chars: usize,
 }
 
+impl BashOutcome {
+    /// Compare failures without the elapsed time in the final exit line.
+    pub fn output_without_timing(&self) -> &str {
+        if self.killed { &self.text } else { self.text.rsplit_once('\n').map_or("", |(output, _)| output) }
+    }
+}
+
 pub enum BashError {
     Usage(String),
     Cancelled,

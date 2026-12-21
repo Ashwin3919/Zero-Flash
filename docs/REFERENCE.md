@@ -250,6 +250,14 @@ the command, and its output is the reason the model sees.
 Several run in parallel, they nest at most `subagent_max_depth` (2) levels, and their cost counts toward the parent.
 `"subagents": false` turns them off.
 
+**Parallel edits.** Use a separate working folder or Git worktree for each writer. With snapshots enabled,
+a busy folder or a failed checkpoint stops the turn before the first model call. Retry after the other turn
+finishes. A synchronous helper launched by the model shares the parent turn’s checkpoint. Read-only helpers
+can run alongside it. Sessions with snapshots disabled have no folder lock or undo protection.
+
+**Stopping a goal.** Press Esc or Ctrl+C, or enter `/goal pause` during a turn or its verification command.
+Use `/goal resume` to continue. Without `--verify`, Flash labels completion as the model’s assessment.
+
 ## Configuration
 
 `~/.flash/config.json` holds your defaults. Each session copies them into its own `config.json`, which wins on
@@ -281,7 +289,7 @@ resume. Command-line flags win over both.
 | `deny_commands` / `allow_commands` | `[]` | regexes always refused / prefixes never asked about |
 | `sandbox` | `off` | `off`, `workspace-write`, `read-only` |
 | `sandbox_network` | `true` | network inside the sandbox |
-| `snapshots` | `true` | per-message snapshots for `/undo` |
+| `snapshots` | `true` | save a checkpoint for `/undo` before each message. Only one snapshot-enabled turn may use a working folder at a time |
 | `show_diffs` | `true` | one line after each turn in chat: the files changed, with lines added and removed (`/diff` shows the diff) |
 | `ui` | interface | `classic` for the plain line-by-line chat |
 | `backup_model` | none | used for the rest of a message when the main model is down, overloaded, rate-limited or unknown |

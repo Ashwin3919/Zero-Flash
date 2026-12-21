@@ -22,6 +22,7 @@ pub(super) struct Watch<'a> {
     pub approvals: &'a Receiver<Ask>,
     pub workdir: &'a Path,
     cancel: &'a AtomicBool,
+    goal_active: bool,
     inbox: &'a Mutex<Vec<String>>,
     later: &'a mut Vec<String>,
     /// /btw while the turn runs: answered on its own thread, shown as soon as it arrives.
@@ -39,6 +40,7 @@ pub(super) type AsideDone = (String, Result<AsideAnswer, String>);
 
 /// Where a message typed during a turn went.
 pub(super) enum Queued {
+    Pausing,
     /// A /command or !command: it runs when the turn ends.
     Later,
     /// A message: the model gets it before its next step.
@@ -66,6 +68,10 @@ impl Watch<'_> {
     }
 
     pub fn queue(&mut self, msg: String) -> Queued {
+        if self.goal_active && msg.trim() == "/goal pause" {
+            self.stop();
+            return Queued::Pausing;
+        }
         if let Some(q) = msg.strip_prefix("/btw ").map(str::trim).filter(|q| !q.is_empty()) {
             let (q, aside, tx) = (q.to_string(), self.aside.clone(), self.asides.clone());
             *self.pending += 1;
@@ -123,10 +129,10 @@ impl Repl {
         let before = (m.n(Meta::Turn), m.n(Meta::InputTokens), m.n(Meta::OutputTokens), m.n(Meta::ToolCalls));
         let mut stopped = false;
         let (full, images) = self.prepare_message(text);
-        submit(&mut self.agent, &full, &images)?;
+        let mut snapshots = submit(&mut self.agent, &full, &images)?;
         let mut last;
         loop {
-            match self.watch_one(view) {
+            match self.watch(view, crate::agent::Agent::run_turn).unwrap_or(Err(Interrupted)) {
                 Ok(out) => {
                     if out.status != Status::Done {
                         crate::out!("{}", self.agent.ui.warn(&format!("{}: {}", out.status, out.summary)));
@@ -151,16 +157,19 @@ impl Repl {
             }
             let next = left.join("\n\n");
             view.resubmitting(&next);
-            submit(&mut self.agent, &next, &[])?;
+            drop(snapshots);
+            snapshots = submit(&mut self.agent, &next, &[])?;
         }
-        self.cancel.store(false, Ordering::SeqCst);
+        stopped |= self.cancel.swap(false, Ordering::SeqCst);
         // the classic chat has no idle loop to show late side answers: wait for them here
         if !crate::tui::active() && self.asides_pending > 0 {
             crate::out!("\x1b[2m(waiting for the side answer…)\x1b[0m");
             self.collect_asides(true);
         }
         idle(&mut self.agent);
-        self.show_turn_diff();
+        if let Some(snaps) = snapshots {
+            self.show_turn_diff(&snaps);
+        }
         let m = &self.agent.session;
         let ran = m.n(Meta::ToolCalls) > before.3 && crate::tui::active();
         let line = turn_summary(started.elapsed(), m.n(Meta::Turn).saturating_sub(before.0),
@@ -196,9 +205,20 @@ impl Repl {
         (full, loaded)
     }
 
-    /// Run one turn on a worker thread while `view` watches the keyboard.
-    fn watch_one(&mut self, view: &mut dyn TurnView) -> Result<crate::agent::Outcome, Interrupted> {
-        self.cancel.store(false, Ordering::SeqCst);
+    /// Keep the same stop controls during a goal check as during the model turn.
+    pub(super) fn verify(&mut self, run: &crate::tool::BashRun, cmd: &str) -> Result<crate::tool::BashOutcome, crate::tool::BashError> {
+        let job = |_: &mut crate::agent::Agent| crate::tool::run_bash(&serde_json::json!({"command": cmd}), run);
+        let result = if crate::tui::active() {
+            let mut ed = Editor::new(vec![], Box::new(|_| vec![]));
+            self.watch(&mut Tui { ed: &mut ed }, job)
+        } else {
+            self.watch(&mut Classic::default(), job)
+        };
+        result.unwrap_or(Err(crate::tool::BashError::Cancelled))
+    }
+
+    fn watch<T: Send>(&mut self, view: &mut dyn TurnView, job: impl FnOnce(&mut crate::agent::Agent) -> T + Send) -> std::thread::Result<T> {
+        let goal_active = super::goal::load(self).is_some_and(|g| g.status == "active");
         let (tx, approvals) = channel::<Ask>();
         self.agent.set_approver(Some(Box::new(move |cmd: &str, why: &str| {
             let (rtx, rrx) = channel();
@@ -218,15 +238,15 @@ impl Repl {
         let (asides, answers, pending) = (&self.asides.0, &self.asides.1, &mut self.asides_pending);
         view.working(true);
         let result = std::thread::scope(|scope| {
-            let worker = scope.spawn(move || agent.run_turn());
-            let mut w = Watch { approvals: &approvals, workdir: &workdir, cancel: &cancel, inbox: &inbox, later,
+            let worker = scope.spawn(move || job(agent));
+            let mut w = Watch { approvals: &approvals, workdir: &workdir, cancel: &cancel, goal_active, inbox: &inbox, later,
                                 aside, asides, answers, pending, answered: &mut answered, theme };
             while !worker.is_finished() {
                 w.show_answers();
                 view.poll(&mut w);
             }
             w.show_answers();
-            worker.join().unwrap_or(Err(Interrupted))
+            worker.join()
         });
         view.working(false);
         self.agent.set_approver(None);
@@ -276,6 +296,7 @@ impl TurnView for Classic {
                 eprintln!();
                 let msg = std::mem::take(&mut self.typed).trim().to_string();
                 match w.queue(msg.clone()) {
+                    Queued::Pausing => crate::out!("pausing the goal…"),
                     Queued::Later => crate::out!("\x1b[2m↳ {msg} runs when this turn ends (Esc stops it now)\x1b[0m"),
                     Queued::Inbox => crate::out!("\x1b[2m↳ queued for the next step: {msg}\x1b[0m"),
                     Queued::Aside => crate::out!("\x1b[2m↳ asking on the side; the answer shows here when it is ready\x1b[0m"),
@@ -358,6 +379,7 @@ impl TurnView for Tui<'_> {
             Input::Submit(msg) => {
                 let line = short_line(&msg);
                 match w.queue(msg.clone()) {
+                    Queued::Pausing => crate::tui::hint("pausing the goal…"),
                     Queued::Later => crate::tui::hint(&format!("{line} runs when this turn ends")),
                     Queued::Inbox => crate::tui::queued(&msg),
                     Queued::Aside => crate::tui::hint("asking on the side…"),
