@@ -9,6 +9,11 @@
 //! Some folders get no snapshots: the home folder, the root folder, and a folder outside any git repository with
 //! more than MAX_FILES files. Copying one of those before each message took minutes and gigabytes, and the chat
 //! looked frozen while it ran.
+//!
+//! A Windows drive under WSL (/mnt/c, ...) reads every file through the bridge to Windows, so the first snapshot
+//! (which reads and hashes every file) took half a minute. There, git compares only size and modified time (what
+//! Windows gives reliably), and the first snapshot starts from the project's own index, so only changed files are
+//! read. Elsewhere nothing changes.
 
 use crate::config::flash_home;
 use anyhow::{bail, Result};
@@ -50,7 +55,7 @@ fn reason(work: &Path, home: Option<&Path>, max_files: usize) -> Option<String> 
     if work.parent().is_none() {
         return Some("this is the root folder".into());
     }
-    if home == Some(work) {
+    if home == Some(work) || windows_home(work) {
         return Some("this is your home folder".into());
     }
     // A git repository's .gitignore already keeps out what is not the project's own.
@@ -86,6 +91,37 @@ fn count_files(root: &Path, stop_at: usize) -> usize {
     n
 }
 
+/// Whether this runs under WSL (Windows Subsystem for Linux).
+fn wsl() -> bool {
+    cfg!(target_os = "linux")
+        && (std::env::var_os("WSL_DISTRO_NAME").is_some()
+            || std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_lowercase().contains("microsoft")))
+}
+
+/// Whether `work` is on a Windows drive seen from WSL (/mnt/c, a 9p or drvfs mount), where each file read is slow.
+fn windows_drive(work: &Path) -> bool {
+    wsl() && std::fs::read_to_string("/proc/self/mounts").is_ok_and(|m| windows_mount(&m, work))
+}
+
+/// Whether the mount holding `work` in a /proc/self/mounts listing is a Windows drive (9p or drvfs).
+fn windows_mount(mounts: &str, work: &Path) -> bool {
+    mounts
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(' ');
+            let (_, at, kind) = (f.next()?, f.next()?, f.next()?);
+            Some((at.replace("\\040", " "), kind))
+        })
+        .filter(|(at, _)| work.starts_with(at))
+        .max_by_key(|(at, _)| at.len())
+        .is_some_and(|(_, kind)| kind == "9p" || kind == "drvfs")
+}
+
+/// A Windows user folder seen from WSL (/mnt/c/Users/NAME): a home folder, though $HOME is elsewhere.
+fn windows_home(work: &Path) -> bool {
+    work.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "Users") && windows_drive(work)
+}
+
 /// A path as a pattern in a git exclude file that matches only itself.
 fn exclude_line(path: &str) -> String {
     let mut s = String::from("/");
@@ -103,6 +139,7 @@ pub struct Snapshots {
     git_dir: PathBuf,
     work: PathBuf,
     list: PathBuf, // <session>/snapshots.json
+    slow: bool,    // a Windows drive under WSL: see the module note
 }
 
 #[derive(Debug)]
@@ -116,10 +153,15 @@ impl Snapshots {
         if let Some(why) = off_here(work) {
             bail!("snapshots are off here: {why}");
         }
+        Self::open_as(work, session_dir, windows_drive(work))
+    }
+
+    /// `open`, told whether the folder is a slow (Windows) drive.
+    fn open_as(work: &Path, session_dir: &Path, slow: bool) -> Result<Snapshots> {
         let work = std::fs::canonicalize(work)?;
         let key = &crate::session::sha(work.display().to_string().as_bytes())[..16];
         let git_dir = flash_home().join("snapshots").join(key);
-        let s = Snapshots { git_dir, work, list: session_dir.join("snapshots.json") };
+        let s = Snapshots { git_dir, work, list: session_dir.join("snapshots.json"), slow };
         if !s.git_dir.join("HEAD").exists() {
             std::fs::create_dir_all(&s.git_dir)?;
             let init = Command::new("git").args(["init", "-q", "--bare"]).arg(&s.git_dir).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").output()?;
@@ -139,19 +181,85 @@ impl Snapshots {
         }
         std::fs::create_dir_all(s.git_dir.join("info"))?;
         std::fs::write(s.git_dir.join("info/exclude"), LEFT_OUT)?;
+        if s.slow && !s.git_dir.join("index").exists() {
+            s.seed_index();
+        }
         Ok(s)
     }
 
-    fn git(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new("git")
-            .args(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "user.name=flash",
-                   "-c", "user.email=flash@localhost", "-c", "commit.gpgsign=false"])
-            .env("GIT_DIR", &self.git_dir)
+    /// Start the index from the project's own, so the first snapshot reads only the files changed since the
+    /// project's last `git status` or commit instead of every file. Kept only if a sample of its entries hash the
+    /// same here: a Windows clone that converts line endings would otherwise snapshot the wrong bytes.
+    fn seed_index(&self) {
+        let ours = self.git_dir.join("index");
+        let theirs = Command::new("git").arg("-C").arg(&self.work).args(["rev-parse", "--path-format=absolute", "--git-path", "index"])
+            .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE").output();
+        let Ok(theirs) = theirs else { return };
+        let theirs = PathBuf::from(String::from_utf8_lossy(&theirs.stdout).trim());
+        if !theirs.is_file() || std::fs::copy(&theirs, &ours).is_err() {
+            return;
+        }
+        if !self.seed_matches() {
+            let _ = std::fs::remove_file(&ours);
+        }
+    }
+
+    /// Whether up to 16 small files from the seeded index hash here to the ids it records.
+    fn seed_matches(&self) -> bool {
+        let Ok(listing) = self.git(&["ls-files", "-s", "-z"]) else { return false };
+        let entries: Vec<(&str, &str)> = listing
+            .split('\0')
+            .filter_map(|l| l.split_once('\t'))
+            .filter_map(|(meta, path)| Some((meta.split(' ').nth(1)?, path)))
+            .collect();
+        let step = (entries.len() / 16).max(1);
+        let sample: Vec<(&str, &str)> = entries
+            .iter()
+            .step_by(step)
+            .filter(|(_, p)| !p.contains('\n') && self.work.join(p).metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES))
+            .take(16)
+            .copied()
+            .collect();
+        if sample.is_empty() {
+            return entries.is_empty(); // nothing to check: keep only an empty index
+        }
+        let paths: Vec<&str> = sample.iter().map(|(_, p)| *p).collect();
+        let Ok(ids) = self.git_in(&["hash-object", "--stdin-paths"], &paths.join("\n")) else { return false };
+        let same = ids.lines().count() == sample.len() && ids.lines().zip(&sample).all(|(id, (want, _))| id.trim() == *want);
+        // The objects must be reachable here too (through the borrowed object store), or no tree can be written.
+        let wanted: Vec<&str> = sample.iter().map(|(id, _)| *id).collect();
+        same && self.git_in(&["cat-file", "--batch-check"], &wanted.join("\n")).is_ok_and(|o| !o.contains(" missing"))
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new("git");
+        c.args(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "user.name=flash",
+                "-c", "user.email=flash@localhost", "-c", "commit.gpgsign=false"]);
+        if self.slow {
+            // Windows gives no stable inode, owner or change time, and every file looks executable.
+            c.args(["-c", "core.checkStat=minimal", "-c", "core.trustctime=false", "-c", "core.filemode=false"]);
+        }
+        c.env("GIT_DIR", &self.git_dir)
             .env("GIT_WORK_TREE", &self.work)
             .env("GIT_INDEX_FILE", self.git_dir.join("index"))
             .current_dir(&self.work)
-            .args(args)
-            .output()?;
+            .args(args);
+        c
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String> {
+        self.git_in(args, "")
+    }
+
+    /// `git` with `input` on its standard input.
+    fn git_in(&self, args: &[&str], input: &str) -> Result<String> {
+        use std::io::Write;
+        let mut child = self.command(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()).spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        let out = child.wait_with_output()?;
         if !out.status.success() {
             bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -299,5 +407,62 @@ mod tests {
         let stored = |id: &str| s.git(&["cat-file", "-e", id]).is_ok();
         assert!(stored(&blob("small.txt")));
         assert!(!stored(&blob("big [1] *.bin")), "the big file was copied into the snapshot store");
+    }
+
+    fn project(name: &str, files: &[(&str, &[u8])], config: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("flash-snap-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let work = base.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::env::set_var("FLASH_HOME", base.join("home"));
+        let git = |args: &[&str]| {
+            let o = Command::new("git").arg("-C").arg(&work).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE").output().unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q"]);
+        for (k, v) in config {
+            git(&["config", k, v]);
+        }
+        for (f, body) in files {
+            std::fs::write(work.join(f), body).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        (base, work)
+    }
+
+    #[test]
+    fn a_slow_drive_starts_from_the_projects_index() {
+        let (base, work) = project("seed", &[("a.txt", b"one\n"), ("b.txt", b"two\n")], &[]);
+        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        assert!(s.git_dir.join("index").exists(), "the project's index was not used");
+        let c = s.checkpoint("first").unwrap();
+        std::fs::write(work.join("a.txt"), "changed\n").unwrap();
+        let ch = s.changes_since(&c).unwrap();
+        assert_eq!(ch.len(), 1, "{ch:?}");
+        s.restore(&c, &ch).unwrap();
+        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n");
+    }
+
+    #[test]
+    fn a_seed_with_other_line_endings_is_dropped() {
+        // The project stores LF for a CRLF file (as a Windows clone does); a snapshot must keep the bytes on disk.
+        let crlf: &[u8] = b"one\r\ntwo\r\n";
+        let (base, work) = project("crlf", &[("a.txt", crlf)], &[("core.autocrlf", "true")]);
+        let s = Snapshots::open_as(&work, &base, true).unwrap();
+        assert!(!s.git_dir.join("index").exists(), "a seed that hashes differently was kept");
+        let c = s.checkpoint("first").unwrap();
+        let stored = s.git(&["cat-file", "blob", &format!("{c}:a.txt")]).unwrap();
+        assert_eq!(stored.as_bytes(), crlf);
+    }
+
+    #[test]
+    fn windows_drives_are_told_by_their_mount() {
+        let mounts = "/dev/sdc / ext4 rw 0 0\nC:\\134 /mnt/c 9p rw 0 0\nD: /mnt/my\\040drive drvfs rw 0 0\n";
+        assert!(windows_mount(mounts, Path::new("/mnt/c/Users/me/project")));
+        assert!(windows_mount(mounts, Path::new("/mnt/my drive/x")));
+        assert!(!windows_mount(mounts, Path::new("/home/me/project")));
+        assert!(!windows_mount(mounts, Path::new("/mnt/cdrom")), "a prefix of a name is not the mount");
     }
 }
