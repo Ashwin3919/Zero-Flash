@@ -220,7 +220,12 @@ pub fn cmd_trace(args: &[String]) -> Result<i32> {
         let n: u64 = n.parse().map_err(|_| anyhow!("usage: flash trace [SESSION] [N]"))?;
         for kind in ["request", "response"] {
             let p = tdir.join(format!("{n:04}.{kind}.json"));
-            println!("=== {kind} {}\n{}", p.display(), std::fs::read_to_string(&p).unwrap_or_else(|_| "(none)".into()));
+            let text = if kind == "request" && p.exists() {
+                serde_json::to_string_pretty(&crate::trace::read_request(&tdir, n)?)?
+            } else {
+                std::fs::read_to_string(&p).unwrap_or_else(|_| "(none)".into())
+            };
+            println!("=== {kind} {}\n{text}", p.display());
         }
         return Ok(0);
     }
@@ -232,7 +237,7 @@ pub fn cmd_trace(args: &[String]) -> Result<i32> {
         let req: Value = serde_json::from_slice(&std::fs::read(&f)?).unwrap_or(json!({}));
         let n = req["n"].as_u64().unwrap_or(0);
         let resp: Value = std::fs::read(tdir.join(format!("{n:04}.response.json"))).ok().and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or(json!({}));
-        let msgs = req["body"]["messages"].as_array().map(|a| a.len()).unwrap_or(0);
+        let msgs = req["body"]["messages"].as_array().map_or(0, Vec::len) as u64 + req["previous_messages"].as_u64().unwrap_or(0);
         let detail = if resp["ok"] == json!(true) {
             format!("ok  in {:>8}  cached {:>8}  out {:>6}  {:5.1}s", commas(resp["usage"]["input"].as_u64().unwrap_or(0)),
                 commas(resp["usage"]["cached"].as_u64().unwrap_or(0)), commas(resp["usage"]["output"].as_u64().unwrap_or(0)), resp["latency_s"].as_f64().unwrap_or(0.0))
