@@ -100,6 +100,8 @@ pub fn run(dir: PathBuf, resuming: bool, overrides: Map<String, Value>, first: O
         || std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
     let mut r = Repl { rl: editor(vim)?, agent, overrides, cancel, vim, later: vec![], subtasks: Arc::new(std::sync::Mutex::new(vec![])), last_error: None,
                        asides: std::sync::mpsc::channel(), asides_pending: 0 };
+    // subtask answers that came in while this session was closed (flash --resume, -c)
+    r.take_kept()?;
     if !classic {
         return r.run_tui(resuming, first);
     }
