@@ -126,6 +126,17 @@ pub(super) fn parse_args(arg: &str) -> Result<(String, Option<String>, Option<u6
     Ok((objective, verify, budget))
 }
 
+/// `"cargo test"` or `'cargo test'` as typed: the command inside the quotes (bash would look for a program
+/// named `cargo test`).
+fn unquote(s: &str) -> &str {
+    for q in ['"', '\''] {
+        if let Some(inner) = s.strip_prefix(q).and_then(|t| t.strip_suffix(q)).filter(|i| !i.contains(q)) {
+            return inner;
+        }
+    }
+    s
+}
+
 /// The same, the objective possibly empty (/goal edit --budget 20k changes only the budget).
 fn parse_flags(arg: &str) -> Result<(String, Option<String>, Option<u64>)> {
     let mut rest = arg.trim().to_string();
@@ -135,7 +146,7 @@ fn parse_flags(arg: &str) -> Result<(String, Option<String>, Option<u64>)> {
         // the last flag first: its value runs to the end
         let (b, v) = (at("--budget "), at("--verify "));
         if let Some(i) = b.filter(|&b| v.is_none_or(|v| b > v)) {
-            let v = rest[i + 9..].trim().to_lowercase();
+            let v = unquote(rest[i + 9..].trim()).to_lowercase();
             let (num, mul) = match v.strip_suffix('k') {
                 Some(n) => (n.to_string(), 1_000),
                 None => match v.strip_suffix('m') {
@@ -147,7 +158,7 @@ fn parse_flags(arg: &str) -> Result<(String, Option<String>, Option<u64>)> {
             budget = Some((n * mul as f64) as u64);
             rest.truncate(i);
         } else if let Some(i) = v {
-            verify = Some(rest[i + 9..].trim().to_string()).filter(|c| !c.is_empty());
+            verify = Some(unquote(rest[i + 9..].trim()).to_string()).filter(|c| !c.is_empty());
             rest.truncate(i);
         } else {
             break;
@@ -396,6 +407,10 @@ mod tests {
         assert_eq!(parse_args("fix it --budget 1.5m --verify make check").unwrap(),
                    ("fix it".into(), Some("make check".into()), Some(1_500_000)));
         assert!(parse_args("--verify true").is_err(), "an objective is needed");
+        assert_eq!(parse_args(r#"demo --verify "echo ok""#).unwrap().1.as_deref(), Some("echo ok"), "quotes around the command");
+        assert_eq!(parse_args("demo --verify 'make check' --budget '20k'").unwrap(), ("demo".into(), Some("make check".into()), Some(20_000)));
+        assert_eq!(parse_args(r#"demo --verify grep -q "a b" f"#).unwrap().1.as_deref(), Some(r#"grep -q "a b" f"#), "inner quotes stay");
+        assert_eq!(parse_args(r#"demo --verify "a" || "b""#).unwrap().1.as_deref(), Some(r#""a" || "b""#), "not one quoted word");
         assert!(parse_args("x --budget lots").is_err());
         assert_eq!(parse_flags("--budget 20k").unwrap(), (String::new(), None, Some(20_000)), "/goal edit --budget 20k");
         // an older session kept the objective as text
