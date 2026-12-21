@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 impl Agent {
     pub(super) fn fingerprint(items: &[Value]) -> String {
-        crate::session::sha(serde_json::to_string(items).unwrap_or_default().as_bytes())
+        crate::session::sha_json(items) // the same hash, without a text copy of the conversation
     }
 
     pub(super) fn request_key(&self) -> String {

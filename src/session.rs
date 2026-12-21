@@ -18,7 +18,9 @@ pub fn now() -> f64 {
 }
 
 pub fn sha(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    let mut h = Sha256::new();
+    h.update(data);
+    hex(h)
 }
 
 /// What tells a file was written again: size, modified and changed times, and which file it is.
@@ -38,20 +40,6 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// Python's json.dumps(indent=1, ensure_ascii=False) + "\n", written atomically. Returns the file's sha256.
 /// Written as it is serialized, so a big transcript is never held a second time as text.
 pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Result<String> {
-    struct Hashing<W: Write> {
-        out: W,
-        hash: Sha256,
-    }
-    impl<W: Write> Write for Hashing<W> {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            let n = self.out.write(b)?;
-            self.hash.update(&b[..n]);
-            Ok(n)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.out.flush()
-        }
-    }
     let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
     let mut w = Hashing { out: std::io::BufWriter::new(File::create(&tmp)?), hash: Sha256::new() };
     let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
@@ -59,7 +47,35 @@ pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Result
     w.write_all(b"\n")?;
     w.out.into_inner().map_err(|e| e.into_error())?;
     std::fs::rename(&tmp, path)?;
-    Ok(w.hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(w.hash))
+}
+
+/// A writer that hashes what goes through it.
+struct Hashing<W: Write> {
+    out: W,
+    hash: Sha256,
+}
+
+impl<W: Write> Write for Hashing<W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(b)?;
+        self.hash.update(&b[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn hex(h: Sha256) -> String {
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `sha(serde_json::to_string(data))`, without making that string.
+pub fn sha_json<T: serde::Serialize + ?Sized>(data: &T) -> String {
+    let mut w = Hashing { out: std::io::sink(), hash: Sha256::new() };
+    let _ = serde_json::to_writer(&mut w, data);
+    hex(w.hash)
 }
 
 /// `{"<key>": value}` for write_json, without copying the value into a new JSON object first.
@@ -388,6 +404,8 @@ mod tests {
         let hash = write_json(&dir.join("t.json"), &json!({"items": [{"role": "user", "content": "é"}], "e": []})).unwrap();
         let raw = std::fs::read(dir.join("t.json")).unwrap();
         assert_eq!(hash, sha(&raw));
+        let v = json!([{"a": "é", "b": [1, 2.5, null]}]);
+        assert_eq!(sha_json(&v), sha(serde_json::to_string(&v).unwrap().as_bytes()));
         let items = [json!({"role": "user", "content": "é"})];
         write_json(&dir.join("k.json"), &Keyed("items", &items[..])).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("k.json")).unwrap(), "{\n \"items\": [\n  {\n   \"role\": \"user\",\n   \"content\": \"é\"\n  }\n ]\n}\n");
