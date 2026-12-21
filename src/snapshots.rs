@@ -294,7 +294,7 @@ impl Snapshots {
     }
 
     fn save(&self, entries: &[Value]) -> Result<()> {
-        crate::session::write_json(&self.list, &Value::Array(entries.to_vec()))?;
+        crate::session::write_json(&self.list, entries)?;
         Ok(())
     }
 

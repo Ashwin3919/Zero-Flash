@@ -6,6 +6,28 @@ use crate::config::flash_home;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+/// A request record, written from the body as it is: a big conversation is not copied to be traced.
+struct Request<'a> {
+    n: u64,
+    turn: u64,
+    purpose: &'a str,
+    ts: f64,
+    body: &'a Value,
+}
+
+impl serde::Serialize for Request<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(Some(5))?;
+        m.serialize_entry("n", &self.n)?;
+        m.serialize_entry("turn", &self.turn)?;
+        m.serialize_entry("purpose", self.purpose)?;
+        m.serialize_entry("ts", &self.ts)?;
+        m.serialize_entry("body", self.body)?;
+        m.end()
+    }
+}
+
 pub struct Trace {
     dir: PathBuf,
     n: u64,
@@ -25,7 +47,7 @@ impl Trace {
 
     pub fn request(&mut self, turn: u64, purpose: &str, body: &Value) -> u64 {
         self.n += 1;
-        let rec = json!({"n": self.n, "turn": turn, "purpose": purpose, "ts": crate::session::now(), "body": body});
+        let rec = Request { n: self.n, turn, purpose, ts: crate::session::now(), body };
         let _ = crate::session::write_json(&self.dir.join(format!("{:04}.request.json", self.n)), &rec);
         self.n
     }

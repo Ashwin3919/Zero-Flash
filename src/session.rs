@@ -21,17 +21,43 @@ pub fn sha(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Python's json.dumps(indent=1, ensure_ascii=False) + "\n", written atomically.
-pub fn write_json(path: &Path, data: &Value) -> Result<Vec<u8>> {
-    let mut raw = Vec::new();
-    let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
-    let mut ser = serde_json::Serializer::with_formatter(&mut raw, fmt);
-    serde::Serialize::serialize(data, &mut ser)?;
-    raw.push(b'\n');
+/// Python's json.dumps(indent=1, ensure_ascii=False) + "\n", written atomically. Returns the file's sha256.
+/// Written as it is serialized, so a big transcript is never held a second time as text.
+pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Result<String> {
+    struct Hashing<W: Write> {
+        out: W,
+        hash: Sha256,
+    }
+    impl<W: Write> Write for Hashing<W> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let n = self.out.write(b)?;
+            self.hash.update(&b[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.out.flush()
+        }
+    }
     let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
-    std::fs::write(&tmp, &raw)?;
+    let mut w = Hashing { out: std::io::BufWriter::new(File::create(&tmp)?), hash: Sha256::new() };
+    let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
+    data.serialize(&mut serde_json::Serializer::with_formatter(&mut w, fmt))?;
+    w.write_all(b"\n")?;
+    w.out.into_inner().map_err(|e| e.into_error())?;
     std::fs::rename(&tmp, path)?;
-    Ok(raw)
+    Ok(w.hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `{"<key>": value}` for write_json, without copying the value into a new JSON object first.
+pub struct Keyed<'a, T: ?Sized>(pub &'a str, pub &'a T);
+
+impl<T: serde::Serialize + ?Sized> serde::Serialize for Keyed<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(Some(1))?;
+        m.serialize_entry(self.0, self.1)?;
+        m.end()
+    }
 }
 
 /// The local time, formatted with strftime.
@@ -240,8 +266,7 @@ impl Session {
 
     // ---- transcript ---------------------------------------------------------------------------------------- //
     pub fn save_transcript(&mut self, items: &[Value], good: bool) -> Result<()> {
-        let raw = write_json(&self.transcript_path(), &json!({"items": items}))?;
-        self.transcript_sha = sha(&raw);
+        self.transcript_sha = write_json(&self.transcript_path(), &Keyed("items", items))?;
         self.saved_len = items.len();
         self.set(Meta::TranscriptSha, json!(self.transcript_sha));
         // An edited transcript becomes "last good" only once the API has accepted it.
@@ -336,7 +361,12 @@ mod tests {
     fn json_matches_python_layout() {
         let dir = std::env::temp_dir().join(format!("flash-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let raw = write_json(&dir.join("t.json"), &json!({"items": [{"role": "user", "content": "é"}], "e": []})).unwrap();
+        let hash = write_json(&dir.join("t.json"), &json!({"items": [{"role": "user", "content": "é"}], "e": []})).unwrap();
+        let raw = std::fs::read(dir.join("t.json")).unwrap();
+        assert_eq!(hash, sha(&raw));
+        let items = [json!({"role": "user", "content": "é"})];
+        write_json(&dir.join("k.json"), &Keyed("items", &items[..])).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("k.json")).unwrap(), "{\n \"items\": [\n  {\n   \"role\": \"user\",\n   \"content\": \"é\"\n  }\n ]\n}\n");
         // python3 -c 'import json;print(json.dumps({"items":[{"role":"user","content":"é"}],"e":[]},indent=1,ensure_ascii=False))'
         assert_eq!(String::from_utf8(raw).unwrap(), "{\n \"items\": [\n  {\n   \"role\": \"user\",\n   \"content\": \"é\"\n  }\n ],\n \"e\": []\n}\n");
     }

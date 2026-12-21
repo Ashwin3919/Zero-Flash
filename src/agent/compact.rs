@@ -116,7 +116,7 @@ impl Agent {
         }
         let tag = &crate::session::sha(format!("{}", crate::session::now()).as_bytes())[..8];
         let archive = self.session.out_dir.join(format!("compaction-{:04}-{tag}.json", self.session.n(Meta::Turn)));
-        let _ = crate::session::write_json(&archive, &json!({"items": old}));
+        let _ = crate::session::write_json(&archive, &crate::session::Keyed("items", &old));
         let old_n = self.items.len();
         self.items = replacement;
         self.session.remove(Meta::CompactionUsage);
