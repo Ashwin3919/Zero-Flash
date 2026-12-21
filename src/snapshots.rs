@@ -266,24 +266,51 @@ impl Snapshots {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    /// Each NUL-terminated record `git` prints, read as it comes: a big repository's file list is never held whole.
+    fn each_path(&self, args: &[&str], mut f: impl FnMut(&str)) -> Result<()> {
+        use std::io::BufRead;
+        // Its errors are not read: a pipe nobody empties while stdout is read could stall it.
+        let mut child = self.command(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null()).spawn()?;
+        let mut out = std::io::BufReader::new(child.stdout.take().expect("piped"));
+        let mut rec = Vec::new();
+        while out.read_until(0, &mut rec)? > 0 {
+            if rec.last() == Some(&0) {
+                rec.pop();
+            }
+            if !rec.is_empty() {
+                f(&String::from_utf8_lossy(&rec));
+            }
+            rec.clear();
+        }
+        let status = child.wait()?;
+        if !status.success() {
+            bail!("git {} failed ({status})", args.join(" "));
+        }
+        Ok(())
+    }
+
     /// Stage the work tree as it is now (big files left out) and return its tree id.
     fn tree_now(&self) -> Result<String> {
         // Big new files are excluded before adding: `git add` would otherwise copy each into the store first.
         let mut exclude = LEFT_OUT.to_string();
-        for path in self.git(&["ls-files", "-o", "--exclude-standard", "-z"])?.split('\0').filter(|p| !p.is_empty()) {
+        self.each_path(&["ls-files", "-o", "--exclude-standard", "-z"], |path| {
             if self.work.join(path).metadata().is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
                 exclude.push_str(&exclude_line(path));
             }
-        }
+        })?;
         std::fs::write(self.git_dir.join("info/exclude"), exclude)?;
         self.git(&["add", "-A", "."])?;
-        let big = self.git(&["ls-files", "-s"])?;
-        for line in big.lines() {
-            if let Some((_, path)) = line.split_once('\t') {
-                if self.work.join(path).metadata().map(|m| m.len() > MAX_FILE_BYTES).unwrap_or(false) {
-                    let _ = self.git(&["rm", "-q", "--cached", "--", path]);
+        let mut big = vec![];
+        self.each_path(&["ls-files", "-s", "-z"], |entry| {
+            if let Some((_, path)) = entry.split_once('\t') {
+                if self.work.join(path).metadata().is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
+                    big.push(path.to_string());
                 }
             }
+        })?;
+        for path in big {
+            let _ = self.git(&["rm", "-q", "--cached", "--", &path]);
         }
         Ok(self.git(&["write-tree"])?.trim().to_string())
     }
@@ -407,6 +434,13 @@ mod tests {
         let stored = |id: &str| s.git(&["cat-file", "-e", id]).is_ok();
         assert!(stored(&blob("small.txt")));
         assert!(!stored(&blob("big [1] *.bin")), "the big file was copied into the snapshot store");
+        // A file already in a snapshot that grows too big, under a name git would quote, is dropped from the next.
+        std::fs::write(work.join("say \"hi\".txt"), "small").unwrap();
+        s.checkpoint("second").unwrap();
+        std::fs::write(work.join("say \"hi\".txt"), vec![8u8; (MAX_FILE_BYTES + 1) as usize]).unwrap();
+        let c = s.checkpoint("third").unwrap();
+        let files = s.git(&["ls-tree", "-r", "--name-only", &c]).unwrap();
+        assert!(!files.contains("hi"), "{files}");
     }
 
     fn project(name: &str, files: &[(&str, &[u8])], config: &[(&str, &str)]) -> (PathBuf, PathBuf) {
